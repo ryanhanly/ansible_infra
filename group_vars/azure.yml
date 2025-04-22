@@ -1,0 +1,6 @@
+# Azure connection details
+azure_subscription_id: "810ef0ef-448f-48b1-88b9-1f3f0f26a320"
+azure_tenant_id: "479bd166-4e88-4b05-8091-599ef34318e0"
+azure_sp_id: "64e1338f-0ccc-4acb-83d7-3d15d68511a1"
+azure_sp_secret: "{{ vault_azure_sp_secret }}"
+azure_location: "uksouth"

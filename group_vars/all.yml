@@ -1,0 +1,7 @@
+---
+# Update management configuration
+# Move this to the roles
+update_schedule_azure: "Every Sunday at 2:00 AM"
+update_schedule_aws: "Every Saturday at 3:00 AM"
+enable_auto_updates: true
+azure_arc_resource_group: "arc-enabled-servers"

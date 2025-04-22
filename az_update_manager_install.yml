@@ -1,0 +1,139 @@
+---
+# Playbook for setting up update management based on host type
+- name: Check host operating system and configure update management
+  hosts: "{{ target_srv }}"
+  gather_facts: true
+
+  tasks:
+    - name: Stop playbook for Windows hosts
+      meta: end_host
+      when: ansible_os_family == "Windows"
+
+    - name: Detect Linux distribution and version
+      block:
+        - name: Get Linux distribution details
+          debug:
+            msg: "Detected Linux distribution: {{ ansible_distribution }} {{ ansible_distribution_version }}"
+
+        - name: Ensure required packages for gathering info are installed
+          package:
+            name:
+              - ca-certificates
+              - curl
+            state: present
+          become: true
+
+    - name: Configure Azure Update Manager for Azure Linux hosts
+      when: inventory_hostname in groups['azure_linux']
+      block:
+        - name: Install Azure Update Manager
+          block:
+            - name: Download the Azure Update Manager installer script
+              get_url:
+                url: https://aka.ms/aum-linux-installer
+                dest: /tmp/aum_installer.sh
+                mode: '0755'
+              become: true
+
+            - name: Execute Azure Update Manager installation script
+              shell: /tmp/aum_installer.sh
+              become: true
+
+            - name: Clean up installation script
+              file:
+                path: /tmp/aum_installer.sh
+                state: absent
+              become: true
+
+        - name: Configure Azure Update Manager
+          block:
+            - name: Set update schedule for Azure Update Manager
+              shell: |
+                aum config set UpdateSchedule "Every Sunday at 2:00 AM"
+              become: true
+
+            - name: Enable automatic updates
+              shell: |
+                aum config set AutoUpdate true
+              become: true
+
+            - name: Verify Azure Update Manager configuration
+              shell: aum config get
+              register: aum_config
+              become: true
+
+            - name: Show Azure Update Manager configuration
+              debug:
+                var: aum_config.stdout_lines
+
+    - name: Configure both Azure Update Manager and Azure Arc for AWS Linux hosts
+      when: inventory_hostname in groups['aws_linux']
+      block:
+        - name: Install Azure Arc agent
+          block:
+            - name: Download Azure Arc installation script
+              get_url:
+                url: https://aka.ms/azcmagent-linux
+                dest: /tmp/install_arc_agent.sh
+                mode: '0755'
+              become: true
+
+            - name: Execute Azure Arc installation script
+              shell: "bash /tmp/install_arc_agent.sh"
+              become: true
+
+            - name: Clean up Azure Arc installation script
+              file:
+                path: /tmp/install_arc_agent.sh
+                state: absent
+              become: true
+
+            - name: Connect server to Azure via Azure Arc
+              shell: >
+                azcmagent connect
+                --resource-group "{{ azure_arc_resource_group }}"
+                --tenant-id "{{ azure_tenant_id }}"
+                --subscription-id "{{ azure_subscription_id }}"
+                --service-principal-id "{{ azure_sp_id }}"
+                --service-principal-secret "{{ azure_sp_secret }}"
+                --location "{{ azure_location }}"
+                --tags "source=aws"
+              become: true
+              environment:
+                SUBSCRIPTION_ID: "{{ azure_subscription_id }}"
+                RESOURCE_GROUP: "{{ azure_arc_resource_group }}"
+                TENANT_ID: "{{ azure_tenant_id }}"
+
+        - name: Install Azure Update Manager on Arc-enabled server
+          block:
+            - name: Download the Azure Update Manager installer script
+              get_url:
+                url: https://aka.ms/aum-linux-installer
+                dest: /tmp/aum_installer.sh
+                mode: '0755'
+              become: true
+
+            - name: Execute Azure Update Manager installation script
+              shell: /tmp/aum_installer.sh
+              become: true
+
+            - name: Clean up installation script
+              file:
+                path: /tmp/aum_installer.sh
+                state: absent
+              become: true
+
+            - name: Configure Azure Update Manager on AWS hosts
+              shell: |
+                aum config set UpdateSchedule "Every Saturday at 3:00 AM"
+                aum config set AutoUpdate true
+              become: true
+
+            - name: Verify Azure Update Manager configuration
+              shell: aum config get
+              register: aum_config
+              become: true
+
+            - name: Show Azure Update Manager configuration
+              debug:
+                var: aum_config.stdout_lines

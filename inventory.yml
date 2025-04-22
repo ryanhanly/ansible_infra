@@ -1,0 +1,41 @@
+---
+# Inventory file for Azure and AWS hosts
+
+all:
+  children:
+    azure:
+      children:
+        azure_linux:
+          hosts:
+            azr-srv-lnx-01:
+              ansible_host: 4.234.218.98
+        # azure_windows:
+        #   hosts:
+        #     azure-win-01:
+        #       ansible_host: 192.168.1.201
+        #       ansible_connection: winrm
+        #       ansible_winrm_server_cert_validation: ignore
+        #     azure-win-02:
+        #       ansible_host: 192.168.1.202
+        #       ansible_connection: winrm
+        #       ansible_winrm_server_cert_validation: ignore
+    aws:
+      children:
+        aws_linux:
+          hosts:
+            aws-srv-lnx-01:
+              ansible_host: 35.176.134.115
+            aws-srv-lnx-02:
+              ansible_host: 35.178.15.155
+            aws-srv-lnx-03:
+              ansible_host: 18.170.32.191
+        # aws_windows:
+        #   hosts:
+        #     aws-win-01:
+        #       ansible_host: 192.168.2.201
+        #       ansible_connection: winrm
+        #       ansible_winrm_server_cert_validation: ignore
+        #     aws-win-02:
+        #       ansible_host: 192.168.2.202
+        #       ansible_connection: winrm
+        #       ansible_winrm_server_cert_validation: ignore
