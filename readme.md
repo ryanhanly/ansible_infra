@@ -102,3 +102,6 @@ If you encounter issues:
 1. Run with increased verbosity: `ansible-playbook update-manager-playbook.yml -vvv`
 2. Check connectivity to hosts: `ansible all -m ping`
 3. Verify variable values: `ansible-inventory --list`
+
+
+az login --service-principal -u "479bd166-4e88-4b05-8091-599ef34318e0" -p "{{ vault_azure_sp_secret }}" --tenant "479bd166-4e88-4b05-8091-599ef34318e0"
