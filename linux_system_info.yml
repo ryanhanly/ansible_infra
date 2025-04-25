@@ -1,0 +1,28 @@
+---
+- name: Restart Linux Server
+  hosts: '{{ target_server_name }}'
+  gather_facts: no
+
+  vars:
+    ansible_hostname: '{{ target_server_name }}'
+
+
+  tasks:
+    - name: Include General VARS
+      ansible.builtin.include_vars:
+        "./group_vars/all.yml"
+
+    - name: Include AWS Linux VARS
+      ansible.builtin.include_vars:
+        "./group_vars/aws_linux.yml"
+
+    - name: Show Linux Distribution
+      become: yes
+      ansible.builtin.command:
+        cmd: cat /etc/*-release
+      register: os_info
+
+    - name: Print OS Information
+      ansible.builtin.debug:
+        msg: "{{ os_info.stdout }}"
+      when: os_info.rc == 0

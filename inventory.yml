@@ -24,11 +24,14 @@ all:
         aws_linux:
           hosts:
             aws-srv-lnx-01:
-              ansible_host: 35.176.134.115
+              ansible_host: 3.10.24.95
+              ansible_ssh_private_key_file: ~/.ssh/aws-srv-lnx-01.pem
             aws-srv-lnx-02:
-              ansible_host: 35.178.15.155
+              ansible_host: 18.171.172.102
+              ansible_ssh_private_key_file: ~/.ssh/aws-srv-lnx-03.pem
             aws-srv-lnx-03:
-              ansible_host: 18.170.32.191
+              ansible_host: 18.175.138.54
+              ansible_ssh_private_key_file: ~/.ssh/aws-srv-lnx-03.pem
         # aws_windows:
         #   hosts:
         #     aws-win-01:

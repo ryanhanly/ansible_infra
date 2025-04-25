@@ -1,4 +1,3 @@
 ---
 # Linux connection settings for AWS hosts
 ansible_user: ec2-user  # Common default for AWS Linux AMIs
-ansible_ssh_private_key_file: ~/.ssh/aws_id_rsa
