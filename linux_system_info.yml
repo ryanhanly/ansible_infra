@@ -1,28 +1,46 @@
 ---
 - name: Restart Linux Server
-  hosts: '{{ target_server_name }}'
-  gather_facts: no
+  # hosts: '{{ target_server_name }}'
+  hosts: [aws_linux]
+  gather_facts: yes
 
   vars:
     ansible_hostname: '{{ target_server_name }}'
 
 
   tasks:
-    - name: Include General VARS
-      ansible.builtin.include_vars:
-        "./group_vars/all.yml"
+    # - name: Include General VARS
+    #   ansible.builtin.include_vars:
+    #     "./group_vars/all.yml"
 
-    - name: Include AWS Linux VARS
-      ansible.builtin.include_vars:
-        "./group_vars/aws_linux.yml"
+    # - name: Include AWS Linux VARS
+    #   ansible.builtin.include_vars:
+    #     "./group_vars/aws_linux.yml"
+
+    # - name: Show Linux Distribution
+    #   become: yes
+    #   ansible.builtin.command:
+    #     cmd: cat /etc/*-release
+    #   register: os_info
+
+    # - name: Print OS Information
+    #   ansible.builtin.debug:
+    #     msg: "{{ os_info.stdout }}"
+    #   when: os_info.rc == 0
+
+    # - name: Print distribution information
+    #   ansible.builtin.debug:
+    #     msg:
+    #       - "Distribution: {{ ansible_distribution }}"
+    #       - "Version: {{ ansible_distribution_version }}"
+    #       - "Major version: {{ ansible_distribution_major_version }}"
+    #       - "Release: {{ ansible_distribution_release }}"
 
     - name: Show Linux Distribution
       become: yes
       ansible.builtin.command:
-        cmd: cat /etc/*-release
+        cmd: hostnamectl
       register: os_info
 
-    - name: Print OS Information
-      ansible.builtin.debug:
-        msg: "{{ os_info.stdout }}"
-      when: os_info.rc == 0
+    - ansible.builtin.debug:
+       var=os_info
