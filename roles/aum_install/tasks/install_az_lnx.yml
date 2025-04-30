@@ -1,6 +1,7 @@
 ---
 # Azure Linux Update Management Role - tasks/main.yml
 # Purpose: Configure Azure Linux VMs to use Azure Update Management
+# Note - VARs in roles/aum_install/vars/main.yml required and shared across the roles
 
 - name: Ensure target is Azure Linux VM
   ansible.builtin.assert:
