@@ -1,2 +1,4 @@
 ---
 # vars file for aum_install
+automation_account_id: "/subscriptions/810ef0ef-448f-48b1-88b9-1f3f0f26a320/resourceGroups/rg-update-management/providers/Microsoft.Automation/automationAccounts/aa-update-management"
+log_analytics_workspace_id: "/subscriptions/810ef0ef-448f-48b1-88b9-1f3f0f26a320/resourceGroups/rg-update-management/providers/Microsoft.OperationalInsights/workspaces/law-update-management"
