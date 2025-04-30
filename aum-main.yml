@@ -18,6 +18,22 @@
 
     - name: Get Linux Hosting Information
       ansible.builtin.include_role:
-        name: vm_info
+        name: common
         tasks_from: cloud_info_linux.yml
       when: is_linux | bool
+
+    - name: Get Linux OS Detailed Information
+      ansible.builtin.include_role:
+        name: common
+        tasks_from: linux_os_info.yml
+      when: is_linux | bool
+
+
+    - name: Configure Azure Linux VM for Azure Update Management
+      ansible.builtin.include_role:
+        name: aum_install
+        tasks_from: install_az_lnx.yml
+      when:
+        - is_linux | bool
+        - cloud_provider is defined
+        - cloud_provider == 'azure'

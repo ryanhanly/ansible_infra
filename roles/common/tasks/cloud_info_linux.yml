@@ -12,27 +12,6 @@
     - hostnamectl_output.stdout is defined
     - hostnamectl_output.stdout | regex_search('Virtualization:\\s+(\\S+)', '\\1')
 
-- name: Extract operating system information from hostnamectl
-  ansible.builtin.set_fact:
-    vm_os_detail: "{{ hostnamectl_output.stdout | regex_search('Operating System:\\s+(.+)$', '\\1') | first | trim }}"
-  when:
-    - is_linux | bool
-    - hostnamectl_output is defined
-    - hostnamectl_output.stdout is defined
-    - hostnamectl_output.stdout | regex_search('Operating System:\\s+(.+)$', '\\1')
-  ignore_error:True
-
-- ansible.builtin.debug:
-   var=vm_os_detail
-
-# - name: Extract Operating System information from hostnamectl
-#   ansible.builtin.set_fact:
-#     vm_os_detail: "{{ hostnamectl_output.stdout | regex_search('Operating System:\\s+(\\S+)', '\\1') | first }}"
-#   when:
-#     - hostnamectl_output is defined
-#     - hostnamectl_output.stdout is defined
-#     - hostnamectl_output.stdout | regex_search('Operating System:\\s+(\\S+)', '\\1')
-
 - name: Determine cloud provider based on virtualization type
   ansible.builtin.set_fact:
     cloud_provider: "{{ 'azure' if virtualization_type | default('') | lower == 'microsoft' else 'aws' if virtualization_type | default('') | lower in ['xen', 'amazon', 'kvm'] else 'unknown' }}"
@@ -43,7 +22,6 @@
   debug:
     msg:
       - "Target Server: {{ target_server }}"
-      - "Operating System: {{ vm_os_detail }}"
       - "Cloud Provider: {{ cloud_provider if cloud_provider is defined else 'Unknown' }}"
 
 - name: Check for unsupported system

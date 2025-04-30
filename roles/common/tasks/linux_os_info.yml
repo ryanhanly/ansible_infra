@@ -1,0 +1,95 @@
+---
+# Improved OS detection using both ansible_os_family and vm_os_detail
+
+- name: Extract operating system information from hostnamectl using grep
+  ansible.builtin.shell: hostnamectl | grep 'Operating System' | sed 's/^[[:space:]]*Operating System:[[:space:]]*//' || echo 'Unknown'
+  register: os_info_result
+  changed_when: false
+
+- name: Set OS detail fact
+  ansible.builtin.set_fact:
+    vm_os_detail: "{{ os_info_result.stdout | trim }}"
+  when: os_info_result is defined
+
+- name: Debug OS details
+  ansible.builtin.debug:
+    var: vm_os_detail
+    verbosity: 1
+
+# Basic OS family detection (as before)
+- name: Set basic OS family facts
+  ansible.builtin.set_fact:
+    is_debian_based: "{{ ansible_os_family == 'Debian' }}"
+    is_redhat_based: "{{ ansible_os_family == 'RedHat' }}"
+    is_suse_based: "{{ ansible_os_family == 'Suse' }}"
+
+# Enhanced distribution detection based on vm_os_detail
+- name: Enhanced distribution detection
+  ansible.builtin.set_fact:
+    # Debian-based distributions
+    is_ubuntu: "{{ vm_os_detail is regex('^Ubuntu') }}"
+    is_debian: "{{ vm_os_detail is regex('^Debian') and not (vm_os_detail is regex('^Ubuntu')) }}"
+
+    # RedHat-based distributions
+    is_rhel: "{{ vm_os_detail is regex('^Red Hat Enterprise Linux') or vm_os_detail is regex('^RHEL') }}"
+    is_centos: "{{ vm_os_detail is regex('^CentOS') }}"
+    is_fedora: "{{ vm_os_detail is regex('^Fedora') }}"
+    is_oracle_linux: "{{ vm_os_detail is regex('^Oracle Linux') }}"
+    is_amazon_linux: "{{ vm_os_detail is regex('^Amazon Linux') }}"
+
+    # SUSE-based distributions
+    is_suse: "{{ vm_os_detail is regex('^SUSE') }}"
+    is_opensuse: "{{ vm_os_detail is regex('^openSUSE') }}"
+
+    # Other distributions
+    is_alpine: "{{ vm_os_detail is regex('^Alpine') }}"
+
+# Extract OS version information when available
+- name: Extract Ubuntu version
+  ansible.builtin.set_fact:
+    ubuntu_version: "{{ vm_os_detail | regex_search('^Ubuntu\\s+(\\d+\\.\\d+)', '\\1') | first }}"
+  when:
+    - is_ubuntu is defined and is_ubuntu
+    - vm_os_detail is regex('^Ubuntu\\s+\\d+\\.\\d+')
+
+- name: Extract RHEL/CentOS major version
+  ansible.builtin.set_fact:
+    el_version: "{{ vm_os_detail | regex_search('\\s+(\\d+)', '\\1') | first }}"
+  when:
+    - (is_rhel is defined and is_rhel) or (is_centos is defined and is_centos)
+    - vm_os_detail is regex('\\s+\\d+')
+
+# Set specific version-based flags
+- name: Set version-specific flags
+  ansible.builtin.set_fact:
+    is_ubuntu_bionic: "{{ is_ubuntu | default(false) and ubuntu_version is defined and ubuntu_version == '18.04' }}"
+    is_ubuntu_focal: "{{ is_ubuntu | default(false) and ubuntu_version is defined and ubuntu_version == '20.04' }}"
+    is_ubuntu_jammy: "{{ is_ubuntu | default(false) and ubuntu_version is defined and ubuntu_version == '22.04' }}"
+    is_el7: "{{ (is_rhel | default(false) or is_centos | default(false)) and el_version is defined and el_version == '7' }}"
+    is_el8: "{{ (is_rhel | default(false) or is_centos | default(false)) and el_version is defined and el_version == '8' }}"
+    is_el9: "{{ (is_rhel | default(false) or is_centos | default(false)) and el_version is defined and el_version == '9' }}"
+
+- name: Show detected OS information
+  ansible.builtin.debug:
+    msg: |
+      Detected OS information:
+      - OS Family: {{ ansible_os_family }}
+      - OS Detail: {{ vm_os_detail }}
+      - Distribution: {{
+        'Ubuntu ' + ubuntu_version if is_ubuntu | default(false) else
+        'Debian' if is_debian | default(false) else
+        'RHEL ' + el_version if is_rhel | default(false) else
+        'CentOS ' + el_version if is_centos | default(false) else
+        'Fedora' if is_fedora | default(false) else
+        'SUSE' if is_suse | default(false) else
+        'Unknown'
+      }}
+      - Specific version: {{
+        'Ubuntu Bionic (18.04)' if is_ubuntu_bionic | default(false) else
+        'Ubuntu Focal (20.04)' if is_ubuntu_focal | default(false) else
+        'Ubuntu Jammy (22.04)' if is_ubuntu_jammy | default(false) else
+        'RHEL/CentOS 7' if is_el7 | default(false) else
+        'RHEL/CentOS 8' if is_el8 | default(false) else
+        'RHEL/CentOS 9' if is_el9 | default(false) else
+        'Not specifically detected'
+      }}

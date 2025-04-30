@@ -1,0 +1,109 @@
+---
+# Azure Linux Update Management Role - tasks/main.yml
+# Purpose: Configure Azure Linux VMs to use Azure Update Management
+
+- name: Ensure target is Azure Linux VM
+  ansible.builtin.assert:
+    that:
+      - is_linux | bool
+      - cloud_provider == 'azure'
+    fail_msg: "This role is intended for Azure Linux VMs only"
+
+- name: Detect distribution
+  ansible.builtin.set_fact:
+    is_debian_based: "{{ ansible_os_family == 'Debian' }}"
+    is_redhat_based: "{{ ansible_os_family == 'RedHat' }}"
+    is_suse_based: "{{ ansible_os_family == 'Suse' }}"
+
+- name: Install prerequisites for Debian-based systems
+  ansible.builtin.apt:
+    name:
+      - curl
+      - python3-apt
+      - apt-transport-https
+      - ca-certificates
+      - gnupg
+    update_cache: yes
+    state: present
+  when: is_debian_based | bool
+
+- name: Install prerequisites for RedHat-based systems
+  ansible.builtin.package:
+    name:
+      - curl
+      - ca-certificates
+    state: present
+  when: is_redhat_based | bool
+
+- name: Install prerequisites for SUSE-based systems
+  ansible.builtin.zypper:
+    name:
+      - curl
+      - ca-certificates
+    state: present
+  when: is_suse_based | bool
+
+- name: Check if OMS agent is already installed
+  ansible.builtin.stat:
+    path: /opt/microsoft/omsagent/bin/omsadmin.sh
+  register: omsagent_installed
+
+- name: Download OMS agent installer
+  ansible.builtin.get_url:
+    url: https://raw.githubusercontent.com/Microsoft/OMS-Agent-for-Linux/master/installer/scripts/onboard_agent.sh
+    dest: /tmp/onboard_agent.sh
+    mode: 0755
+  when: not omsagent_installed.stat.exists
+
+- name: Install OMS agent
+  ansible.builtin.command: >
+    /tmp/onboard_agent.sh
+    -w {{ log_analytics_workspace_id }}
+    -s {{ log_analytics_workspace_key }}
+  args:
+    creates: /opt/microsoft/omsagent/bin/omsadmin.sh
+  register: omsagent_install
+  when: not omsagent_installed.stat.exists
+
+- name: Restart OMS agent
+  ansible.builtin.service:
+    name: omsagent
+    state: restarted
+  when: omsagent_install.changed | default(false)
+
+- name: Enable and configure UpdateManagement solution
+  block:
+    - name: Create update management configuration directory
+      ansible.builtin.file:
+        path: /etc/opt/microsoft/omsagent/{{ log_analytics_workspace_id }}/conf/omsagent.d/
+        state: directory
+        mode: 0755
+        recurse: yes
+
+    - name: Configure update management settings
+      ansible.builtin.template:
+        src: update_management_conf.j2
+        dest: /etc/opt/microsoft/omsagent/{{ log_analytics_workspace_id }}/conf/omsagent.d/update_management.conf
+        owner: root
+        group: root
+        mode: 0644
+      notify: restart omsagent
+
+    - name: Enable automatic updates assessment
+      ansible.builtin.lineinfile:
+        path: /etc/opt/microsoft/omsagent/{{ log_analytics_workspace_id }}/conf/omsagent.conf
+        line: 'include update_management.conf'
+        state: present
+      notify: restart omsagent
+
+- name: Check VM is registered with Azure Update Management
+  ansible.builtin.command: /opt/microsoft/omsagent/bin/omsadmin.sh -l
+  register: omsagent_status
+  changed_when: false
+
+- name: Display update management status
+  ansible.builtin.debug:
+    msg:
+      - "Azure Update Management configuration complete for {{ inventory_hostname }}"
+      - "Log Analytics Workspace ID: {{ log_analytics_workspace_id }}"
+      - "Agent Status: {{ 'Successfully onboarded' if 'Successfully onboarded' in omsagent_status.stdout else 'Configuration may require verification' }}"
