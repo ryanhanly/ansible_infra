@@ -1,0 +1,33 @@
+# Purpose: Idenify basic hosting information
+- name: Get Linux system information
+  ansible.builtin.command: hostnamectl
+  register: hostnamectl_output
+  changed_when: false
+
+- name: Extract virtualization information from hostnamectl
+  ansible.builtin.set_fact:
+    virtualization_type: "{{ hostnamectl_output.stdout | regex_search('Virtualization:\\s+(\\S+)', '\\1') | first }}"
+  when:
+    - hostnamectl_output is defined
+    - hostnamectl_output.stdout is defined
+    - hostnamectl_output.stdout | regex_search('Virtualization:\\s+(\\S+)', '\\1')
+
+- name: Determine cloud provider based on virtualization type
+  ansible.builtin.set_fact:
+    cloud_provider: "{{ 'azure' if virtualization_type | default('') | lower == 'microsoft' else 'aws' if virtualization_type | default('') | lower in ['xen', 'amazon', 'kvm'] else 'unknown' }}"
+  when:
+    - virtualization_type is defined
+
+- name: Display server information
+  debug:
+    msg:
+      - "Target Server: {{ target_server }}"
+      - "Operating System: {{ 'Linux' if is_linux else 'Windows' if is_windows else 'Unknown' }}"
+      - "Cloud Provider: {{ cloud_provider if cloud_provider is defined else 'Unknown' }}"
+
+- name: Check for unsupported system
+  fail:
+    msg: "Unable to determine cloud provider for {{ target_server }}. Manual configuration required."
+  when:
+    - cloud_provider is defined
+    - cloud_provider == 'unknown'

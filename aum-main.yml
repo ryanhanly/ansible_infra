@@ -16,17 +16,8 @@
         is_linux: "{{ ansible_system == 'Linux' }}"
         is_windows: "{{ ansible_system == 'Win32NT' }}"
 
-    - name: Get Linux system information
-      ansible.builtin.command:
-        hostnamectl
-      register: hostnamectl_output
-      when: is_linux | bool
-      changed_when: false
-
-    - name: Extract Linux Cloud Provider
-      ansible.builtin.set_fact:
-        cloud_provider: >-
-          {% if 'aws' in hostnamectl_output.stdout | lower %}aws
-          {% elif 'azure' in hostnamectl_output.stdout | lower %}azure
-          {% else %}unknown{% endif %}
+    - name: Get Linux Hosting Information
+      ansible.builtin.include_role:
+        name: vm_info
+        tasks_from: cloud_info_linux.yml
       when: is_linux | bool
