@@ -111,23 +111,20 @@
 
 # Extract workspace ID
 - name: Extract workspace ID from OMS agent config
-  ansible.builtin.shell: |
-    set -e
-    if [ -d /etc/opt/microsoft/omsagent ]; then
-      find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$')
-    fi
-  register: workspace_id_result
+  ansible.builtin.find:
+    paths: /etc/opt/microsoft/omsagent
+    file_type: directory
+    depth: 1
+  register: omsagent_dirs
   changed_when: false
   when: omsagent_installed
   ignore_errors: yes
 
 - name: Set workspace ID fact
   ansible.builtin.set_fact:
-    workspace_id: "{{ workspace_id_result.stdout }}"
-  when:
-    - omsagent_installed
-    - workspace_id_result is defined
-    - workspace_id_result.stdout is defined and workspace_id_result.stdout != ""
+    workspace_id: "{{ (omsagent_dirs.files | map(attribute='path') | select('match', '^/etc/opt/microsoft/omsagent/[^/]+$') | first | basename) if omsagent_dirs.files | select('match', '^/etc/opt/microsoft/omsagent/[^/]+$') | list | length > 0 else '' }}"
+  when: omsagent_installed
+
 
 # Check configuration files
 - name: Check update management configuration
