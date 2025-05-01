@@ -27,9 +27,14 @@
 - name: Check for required paths
   ansible.builtin.stat:
     path: "{{ item.path }}"
-  register: "path_check_{{ item.path | basename | regex_replace('[^a-zA-Z0-9_]', '_') }}"
-  loop: "{{ check_paths }}"
-  when: check_paths is defined
+  register: path_check_results
+  loop: "{{ check_paths | default([]) }}"
+
+- name: Set path check facts
+  ansible.builtin.set_fact:
+    path_check_facts: "{{ path_check_facts | default({}) | combine({ item.item.path: item.stat.exists }) }}"
+  loop: "{{ path_check_results.results | default([]) }}"
+  when: path_check_results is defined
 
 - name: Check if OMS agent installation directory exists
   ansible.builtin.stat:
@@ -58,8 +63,7 @@
     set -e
     # Look for workspace ID directories
     if [ -d /etc/opt/microsoft/omsagent ]; then
-      workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent
-    | head -1 | xargs basename)
+      workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$')
       if [ -n "$workspace_id" ]; then
         echo "omsagent-$workspace_id"
       else
@@ -101,8 +105,8 @@
   changed_when: false
   when:
     - omsagent_installed
-    - path_check_omsadmin_sh is defined
-    - path_check_omsadmin_sh.stat.exists | default(false)
+    - path_check_facts is defined
+    - path_check_facts['/opt/microsoft/omsagent/bin/omsadmin.sh'] | default(false)
   ignore_errors: yes
 
 # Extract workspace ID
@@ -110,8 +114,7 @@
   ansible.builtin.shell: |
     set -e
     if [ -d /etc/opt/microsoft/omsagent ]; then
-      find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent
-    | head -1 | xargs basename
+      find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$')
     fi
   register: workspace_id_result
   changed_when: false
@@ -146,7 +149,7 @@
 # Get update schedule if possible
 - name: Extract update schedule
   ansible.builtin.set_fact:
-    update_schedule: "{{ aum_config.stdout_lines | select('search', 'UpdateSchedule') | list | first | regex_replace('.*UpdateSchedule:\\s+(.*), '\\1') }}"
+    update_schedule: "{{ aum_config.stdout_lines | select('search', 'UpdateSchedule') | list | first | regex_replace('.*UpdateSchedule:\\s+(.*)')}}"
   when:
     - aum_installed
     - aum_config is defined
@@ -177,7 +180,7 @@
       - "  - Installed: {{ omsagent_installed | default(false) }}"
       - "  - Service Name: {{ omsagent_service | default('Not determined') }}"
       - "  - Running: {{ omsagent_running | default(false) }}"
-      - "  - Binary Path: {{ path_check_omsadmin_sh.stat.exists | default(false) }}"
+      - "  - Binary Path: {{ path_check_facts['/opt/microsoft/omsagent/bin/omsadmin.sh'] | default(false) if path_check_facts is defined else false }}"
       - "{{ '  - Workspace ID: ' + workspace_id if workspace_id is defined and show_workspace_details else '  - Workspace ID: Not determined' }}"
       - "  - Update Management Config: {{ update_mgmt_conf.stat.exists | default(false) if update_mgmt_conf is defined else false }}"
       - "  - Agent Onboarding Status: {{ 'Successfully onboarded' if (omsagent_status.stdout is defined and 'Successfully onboarded' in omsagent_status.stdout) else 'Not onboarded or status unknown' }}"

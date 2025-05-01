@@ -27,9 +27,14 @@
 - name: Check for required paths
   ansible.builtin.stat:
     path: "{{ item.path }}"
-  register: "path_check_{{ item.path | basename | regex_replace('[^a-zA-Z0-9_]', '_') }}"
-  loop: "{{ check_paths }}"
-  when: check_paths is defined
+  register: path_check_results
+  loop: "{{ check_paths | default([]) }}"
+
+- name: Set path check facts
+  ansible.builtin.set_fact:
+    path_check_facts: "{{ path_check_facts | default({}) | combine({ item.item.path: item.stat.exists }) }}"
+  loop: "{{ path_check_results.results | default([]) }}"
+  when: path_check_results is defined
 
 # Check Azure Arc Agent status
 - name: Check if Azure Arc agent is installed
@@ -56,7 +61,7 @@
   ansible.builtin.set_fact:
     arc_service_running: "{{ ansible_facts.services['himdsd.service'] is defined and ansible_facts.services['himdsd.service'].state == 'running' }}"
   when: arc_agent_installed
-  ignore_errors: yes
+  ignore_errors: true
 
 # Check services from the check_services list
 - name: Check status of monitoring services
@@ -68,7 +73,7 @@
       }) }}"
   loop: "{{ check_services }}"
   when: check_services is defined
-  ignore_errors: yes
+  ignore_errors: true
 
 # Check OMS agent status
 - name: Check if OMS agent installation directory exists
@@ -139,7 +144,7 @@
   when:
     - omsagent_installed
     - omsagent_service is defined
-  ignore_errors: yes
+  ignore_errors: true
 
 - name: Extract workspace ID from OMS agent config
   ansible.builtin.shell: |
@@ -191,7 +196,7 @@
   when:
     - omsagent_installed
     - workspace_id_result is defined
-    - workspace_id_result.stdout is defined and workspace_id_result.stdout != ""
+    - workspace_id_result.stdout is defined and workspace_id_result.stdout != ""result.stdout is defined and workspace_id_result.stdout != ""
 
 - name: Check update management configuration
   ansible.builtin.stat:
@@ -221,7 +226,7 @@
 # Get update schedule if possible
 - name: Extract update schedule
   ansible.builtin.set_fact:
-    update_schedule: "{{ aum_config.stdout_lines | select('search', 'UpdateSchedule') | list | first | regex_replace('.*UpdateSchedule:\\s+(.*)result.stdout is defined and workspace_id_result.stdout != ""
+    update_schedule: "{{ aum_config.stdout_lines | select('search', 'UpdateSchedule') | list | first | regex_replace('.*UpdateSchedule:\\s+(.*)result.stdout is defined and workspace_id_result.stdout != "
 
 # Check for Azure Update Manager (AUM) on AWS
 - name: Check for Azure Update Manager binary
@@ -263,7 +268,7 @@
     - aum_config.stdout_lines is defined
     - aum_config.stdout_lines | select('search', 'UpdateSchedule') | list | length > 0
     - show_update_schedule
-  ignore_errors: yes
+  ignore_errors: true
 
 # Display detailed status information
 - name: Display detailed agent status (normal output)

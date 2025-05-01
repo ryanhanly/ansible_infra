@@ -1,0 +1,13 @@
+# Azure Update Management Configuration
+# This file is managed by Ansible - do not edit manually
+
+<source>
+  type run_interval
+  tag oms.patch_management
+  run_interval 3600s
+  command /opt/microsoft/omsagent/ruby/bin/ruby /opt/microsoft/omsagent/plugin/patch_management_lib_run_script.rb > /dev/null 2>&1
+</source>
+
+<filter oms.patch_management>
+  type filter_patch_management
+</filter>

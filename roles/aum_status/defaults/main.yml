@@ -11,18 +11,15 @@ unsupported_systems_handling: 'warn'
 # Check for these specific services
 check_services:
   - omsagent
-  - himds                 # Azure Arc hybrid agent
-  - gcad                  # Guest Configuration Agent
-  - mdsd                  # Azure Monitoring Agent
+  - himds
+  - gcad
+  - mdsd
 
-# Check for these specific files/paths
+# Check for these specific paths (simplified without descriptions)
 check_paths:
   - path: /opt/microsoft/omsagent/bin/omsadmin.sh
-    description: "OMS Agent binary"
   - path: /opt/azcmagent/bin/azcmagent
-    description: "Azure Arc Agent binary"
   - path: /usr/bin/aum
-    description: "Azure Update Manager binary"
 
 # Output options
 show_workspace_details: true      # Show Log Analytics workspace details

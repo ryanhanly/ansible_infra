@@ -1,0 +1,1082 @@
+---
+# AWS Linux Update Management Role - tasks/install_aws_lnx.yml
+# Purpose: Configure AWS Linux VMs to use Azure Update Management via Azure Arc
+
+- name: Ensure target is AWS Linux VM
+  ansible.builtin.assert:
+    that:
+      - is_linux | bool
+      - cloud_provider == 'aws'
+    fail_msg: "This role is intended for AWS Linux VMs only"
+
+- name: Detect distribution
+  ansible.builtin.set_fact:
+    is_debian_based: "{{ ansible_os_family == 'Debian' }}"
+    is_redhat_based: "{{ ansible_os_family == 'RedHat' }}"
+    is_suse_based: "{{ ansible_os_family == 'Suse' }}"
+
+- name: Install prerequisites for Debian-based systems
+  ansible.builtin.apt:
+    name:
+      - curl
+      - python3-apt
+      - apt-transport-https
+      - ca-certificates
+      - gnupg
+    update_cache: yes
+    state: present
+  when: is_debian_based | bool
+
+- name: Install prerequisites for RedHat-based systems
+  ansible.builtin.package:
+    name:
+      - curl
+      - ca-certificates
+    state: present
+  when: is_redhat_based | bool
+
+- name: Install prerequisites for SUSE-based systems
+  ansible.builtin.zypper:
+    name:
+      - curl
+      - ca-certificates
+    state: present
+  when: is_suse_based | bool
+
+# Step 1: Install Azure Arc agent if not already installed
+- name: Check if Azure Arc agent is already installed
+  ansible.builtin.stat:
+    path: /opt/azcmagent/bin/azcmagent
+  register: arc_agent_installed
+
+- name: Download Azure Arc agent installer
+  ansible.builtin.get_url:
+    url: https://aka.ms/azcmagent-linux
+    dest: /tmp/install_arc_agent.sh
+    mode: 0755
+  when: not arc_agent_installed.stat.exists
+
+- name: Install Azure Arc agent
+  ansible.builtin.command: "bash /tmp/install_arc_agent.sh"
+  args:
+    creates: /opt/azcmagent/bin/azcmagent
+  register: arc_install
+  when: not arc_agent_installed.stat.exists
+
+- name: Clean up Azure Arc installation script
+  ansible.builtin.file:
+    path: /tmp/install_arc_agent.sh
+    state: absent
+  when: not arc_agent_installed.stat.exists
+
+- name: Check if Azure Arc agent is connected
+  ansible.builtin.command: /opt/azcmagent/bin/azcmagent show
+  register: arc_status
+  changed_when: false
+  failed_when: false
+  when: arc_agent_installed.stat.exists or arc_install.changed
+
+- name: Connect server to Azure via Azure Arc
+  ansible.builtin.shell: >
+    azcmagent connect
+    --resource-group "{{ azure_arc_resource_group | default('arc-enabled-servers') }}"
+    --tenant-id "{{ azure_tenant_id }}"
+    --subscription-id "{{ azure_subscription_id }}"
+    --service-principal-id "{{ azure_sp_id }}"
+    --service-principal-secret "{{ azure_sp_secret }}"
+    --location "{{ azure_location | default('uksouth') }}"
+    --tags "source=aws"
+  environment:
+    SUBSCRIPTION_ID: "{{ azure_subscription_id }}"
+    RESOURCE_GROUP: "{{ azure_arc_resource_group | default('arc-enabled-servers') }}"
+    TENANT_ID: "{{ azure_tenant_id }}"
+  when:
+    - arc_agent_installed.stat.exists or arc_install.changed
+    - arc_status.stdout is defined
+    - not (arc_status.stdout is search('Connected'))
+
+# Step 2: Install OMS Agent for Azure Arc
+- name: Check if OMS agent is already installed
+  ansible.builtin.stat:
+    path: /opt/microsoft/omsagent/bin/omsadmin.sh
+  register: omsagent_installed
+
+# Determine the correct OMS service name before trying to restart it
+- name: Determine OMS agent service name (if already installed)
+  ansible.builtin.shell: |
+    set -e
+    # Look for workspace ID directories
+    if [ -d /etc/opt/microsoft/omsagent ]; then
+      workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$')
+
+- name: Set service name fact
+  ansible.builtin.set_fact:
+    omsagent_service: "{{ omsagent_service_name.stdout }}"
+  when:
+    - omsagent_installed.stat.exists
+    - omsagent_service_name is defined
+    - omsagent_service_name.stdout is defined
+
+- name: Download OMS agent installer
+  ansible.builtin.get_url:
+    url: https://raw.githubusercontent.com/Microsoft/OMS-Agent-for-Linux/master/installer/scripts/onboard_agent.sh
+    dest: /tmp/onboard_agent.sh
+    mode: 0755
+  when: not omsagent_installed.stat.exists
+
+- name: Install OMS agent
+  ansible.builtin.command: >
+    /tmp/onboard_agent.sh
+    -w {{ log_analytics_workspace_id }}
+    -s {{ log_analytics_workspace_key }}
+  args:
+    creates: /opt/microsoft/omsagent/bin/omsadmin.sh
+  register: omsagent_install
+  when: not omsagent_installed.stat.exists
+
+# Re-detect the service name after installation
+- name: Re-determine OMS agent service name after installation
+  ansible.builtin.shell: |
+    set -e
+    # Look for workspace ID directories
+    if [ -d /etc/opt/microsoft/omsagent ]; then
+      workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$')
+
+- name: Update service name fact after installation
+  ansible.builtin.set_fact:
+    omsagent_service: "{{ omsagent_service_name_new.stdout }}"
+  when:
+    - omsagent_install.changed | default(false)
+    - omsagent_service_name_new is defined
+    - omsagent_service_name_new.stdout is defined
+
+- name: Restart OMS agent with correct service name
+  ansible.builtin.service:
+    name: "{{ omsagent_service }}"
+    state: restarted
+  when:
+    - omsagent_service is defined
+    - omsagent_install.changed | default(false) or omsagent_installed.stat.exists
+
+# Step 3: Configure OMS agent with Update Management
+- name: Enable and configure UpdateManagement solution
+  block:
+    - name: Extract workspace ID from OMS agent config
+      ansible.builtin.shell: |
+        set -e
+        if [ -d /etc/opt/microsoft/omsagent ]; then
+          find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$')
+        fi
+      register: workspace_id_result
+      changed_when: false
+
+    - name: Set workspace ID fact
+      ansible.builtin.set_fact:
+        workspace_id: "{{ workspace_id_result.stdout }}"
+      when: workspace_id_result.stdout is defined and workspace_id_result.stdout != ""
+
+    - name: Create update management configuration directory
+      ansible.builtin.file:
+        path: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.d/"
+        state: directory
+        mode: 0755
+        recurse: yes
+      when: workspace_id is defined and workspace_id != ""
+
+    - name: Configure update management settings
+      ansible.builtin.template:
+        src: update_management_conf.j2
+        dest: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.d/update_management.conf"
+        owner: root
+        group: root
+        mode: 0644
+      when: workspace_id is defined and workspace_id != ""
+
+    - name: Enable automatic updates assessment
+      ansible.builtin.lineinfile:
+        path: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.conf"
+        line: 'include update_management.conf'
+        state: present
+      when: workspace_id is defined and workspace_id != ""
+      register: conf_updated
+
+    - name: Restart OMS agent after configuration update
+      ansible.builtin.service:
+        name: "{{ omsagent_service }}"
+        state: restarted
+      when:
+        - omsagent_service is defined
+        - conf_updated.changed | default(false)
+
+# Step 4: Install Azure Update Manager (AUM) for even better update management
+- name: Check if Azure Update Manager is already installed
+  ansible.builtin.stat:
+    path: /usr/bin/aum
+  register: aum_installed
+
+- name: Download Azure Update Manager installer
+  ansible.builtin.get_url:
+    url: https://aka.ms/aum-linux-installer
+    dest: /tmp/aum_installer.sh
+    mode: 0755
+  when: not aum_installed.stat.exists
+
+- name: Install Azure Update Manager
+  ansible.builtin.command: /tmp/aum_installer.sh
+  args:
+    creates: /usr/bin/aum
+  register: aum_install
+  when: not aum_installed.stat.exists
+
+- name: Clean up Azure Update Manager installation script
+  ansible.builtin.file:
+    path: /tmp/aum_installer.sh
+    state: absent
+  when: not aum_installed.stat.exists
+
+- name: Configure Azure Update Manager settings
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - aum config set UpdateSchedule "Every Saturday at 3:00 AM"
+    - aum config set AutoUpdate true
+  when: aum_installed.stat.exists or aum_install.changed | default(false)
+  changed_when: true
+
+- name: Check VM is registered with Azure Update Management
+  ansible.builtin.command: /opt/microsoft/omsagent/bin/omsadmin.sh -l
+  register: omsagent_status
+  changed_when: false
+
+- name: Display update management status
+  ansible.builtin.debug:
+    msg:
+      - "Azure Update Management configuration complete for {{ inventory_hostname }} (AWS Linux via Azure Arc)"
+      - "----------------------------------------------------------------"
+      - "Log Analytics Workspace ID: {{ workspace_id | default('Unknown') }}"
+      - "Agent Status: {{ 'Successfully onboarded' if (omsagent_status.stdout is defined and 'Successfully onboarded' in omsagent_status.stdout) else 'Configuration may require verification' }}"
+      - "Service Name: {{ omsagent_service | default('Unknown') }}"
+      - "Azure Update Manager (AUM): {{ 'Installed and configured' if (aum_installed.stat.exists or aum_install.changed | default(false)) else 'Not installed' }}"
+  register: omsagent_service_name
+  changed_when: false
+  when: omsagent_installed.stat.exists
+
+- name: Set service name fact
+  ansible.builtin.set_fact:
+    omsagent_service: "{{ omsagent_service_name.stdout }}"
+  when:
+    - omsagent_installed.stat.exists
+    - omsagent_service_name is defined
+    - omsagent_service_name.stdout is defined
+
+- name: Download OMS agent installer
+  ansible.builtin.get_url:
+    url: https://raw.githubusercontent.com/Microsoft/OMS-Agent-for-Linux/master/installer/scripts/onboard_agent.sh
+    dest: /tmp/onboard_agent.sh
+    mode: 0755
+  when: not omsagent_installed.stat.exists
+
+- name: Install OMS agent
+  ansible.builtin.command: >
+    /tmp/onboard_agent.sh
+    -w {{ log_analytics_workspace_id }}
+    -s {{ log_analytics_workspace_key }}
+  args:
+    creates: /opt/microsoft/omsagent/bin/omsadmin.sh
+  register: omsagent_install
+  when: not omsagent_installed.stat.exists
+
+# Re-detect the service name after installation
+- name: Re-determine OMS agent service name after installation
+  ansible.builtin.shell: "set -e && if [ -d /etc/opt/microsoft/omsagent ]; then workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$')"
+
+- name: Update service name fact after installation
+  ansible.builtin.set_fact:
+    omsagent_service: "{{ omsagent_service_name_new.stdout }}"
+  when:
+    - omsagent_install.changed | default(false)
+    - omsagent_service_name_new is defined
+    - omsagent_service_name_new.stdout is defined
+
+- name: Restart OMS agent with correct service name
+  ansible.builtin.service:
+    name: "{{ omsagent_service }}"
+    state: restarted
+  when:
+    - omsagent_service is defined
+    - omsagent_install.changed | default(false) or omsagent_installed.stat.exists
+
+# Step 3: Configure OMS agent with Update Management
+- name: Enable and configure UpdateManagement solution
+  block:
+    - name: Extract workspace ID from OMS agent config
+      ansible.builtin.shell: |
+        set -e
+        if [ -d /etc/opt/microsoft/omsagent ]; then
+          find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$')
+        fi
+      register: workspace_id_result
+      changed_when: false
+
+    - name: Set workspace ID fact
+      ansible.builtin.set_fact:
+        workspace_id: "{{ workspace_id_result.stdout }}"
+      when: workspace_id_result.stdout is defined and workspace_id_result.stdout != ""
+
+    - name: Create update management configuration directory
+      ansible.builtin.file:
+        path: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.d/"
+        state: directory
+        mode: 0755
+        recurse: yes
+      when: workspace_id is defined and workspace_id != ""
+
+    - name: Configure update management settings
+      ansible.builtin.template:
+        src: update_management_conf.j2
+        dest: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.d/update_management.conf"
+        owner: root
+        group: root
+        mode: 0644
+      when: workspace_id is defined and workspace_id != ""
+
+    - name: Enable automatic updates assessment
+      ansible.builtin.lineinfile:
+        path: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.conf"
+        line: 'include update_management.conf'
+        state: present
+      when: workspace_id is defined and workspace_id != ""
+      register: conf_updated
+
+    - name: Restart OMS agent after configuration update
+      ansible.builtin.service:
+        name: "{{ omsagent_service }}"
+        state: restarted
+      when:
+        - omsagent_service is defined
+        - conf_updated.changed | default(false)
+
+# Step 4: Install Azure Update Manager (AUM) for even better update management
+- name: Check if Azure Update Manager is already installed
+  ansible.builtin.stat:
+    path: /usr/bin/aum
+  register: aum_installed
+
+- name: Download Azure Update Manager installer
+  ansible.builtin.get_url:
+    url: https://aka.ms/aum-linux-installer
+    dest: /tmp/aum_installer.sh
+    mode: 0755
+  when: not aum_installed.stat.exists
+
+- name: Install Azure Update Manager
+  ansible.builtin.command: /tmp/aum_installer.sh
+  args:
+    creates: /usr/bin/aum
+  register: aum_install
+  when: not aum_installed.stat.exists
+
+- name: Clean up Azure Update Manager installation script
+  ansible.builtin.file:
+    path: /tmp/aum_installer.sh
+    state: absent
+  when: not aum_installed.stat.exists
+
+- name: Configure Azure Update Manager settings
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - aum config set UpdateSchedule "Every Saturday at 3:00 AM"
+    - aum config set AutoUpdate true
+  when: aum_installed.stat.exists or aum_install.changed | default(false)
+  changed_when: true
+
+- name: Check VM is registered with Azure Update Management
+  ansible.builtin.command: /opt/microsoft/omsagent/bin/omsadmin.sh -l
+  register: omsagent_status
+  changed_when: false
+
+- name: Display update management status
+  ansible.builtin.debug:
+    msg:
+      - "Azure Update Management configuration complete for {{ inventory_hostname }} (AWS Linux via Azure Arc)"
+      - "----------------------------------------------------------------"
+      - "Log Analytics Workspace ID: {{ workspace_id | default('Unknown') }}"
+      - "Agent Status: {{ 'Successfully onboarded' if (omsagent_status.stdout is defined and 'Successfully onboarded' in omsagent_status.stdout) else 'Configuration may require verification' }}"
+      - "Service Name: {{ omsagent_service | default('Unknown') }}"
+      - "Azure Update Manager (AUM): {{ 'Installed and configured' if (aum_installed.stat.exists or aum_install.changed | default(false)) else 'Not installed' }}"
+  register: omsagent_service_name_new
+  changed_when: false
+  when: omsagent_install.changed | default(false)
+
+- name: Update service name fact after installation
+  ansible.builtin.set_fact:
+    omsagent_service: "{{ omsagent_service_name_new.stdout }}"
+  when:
+    - omsagent_install.changed | default(false)
+    - omsagent_service_name_new is defined
+    - omsagent_service_name_new.stdout is defined
+
+- name: Restart OMS agent with correct service name
+  ansible.builtin.service:
+    name: "{{ omsagent_service }}"
+    state: restarted
+  when:
+    - omsagent_service is defined
+    - omsagent_install.changed | default(false) or omsagent_installed.stat.exists
+
+# Step 3: Configure OMS agent with Update Management
+- name: Enable and configure UpdateManagement solution
+  block:
+    - name: Extract workspace ID from OMS agent config
+      ansible.builtin.shell: |
+        set -e
+        if [ -d /etc/opt/microsoft/omsagent ]; then
+          find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$')
+        fi
+      register: workspace_id_result
+      changed_when: false
+
+    - name: Set workspace ID fact
+      ansible.builtin.set_fact:
+        workspace_id: "{{ workspace_id_result.stdout }}"
+      when: workspace_id_result.stdout is defined and workspace_id_result.stdout != ""
+
+    - name: Create update management configuration directory
+      ansible.builtin.file:
+        path: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.d/"
+        state: directory
+        mode: 0755
+        recurse: yes
+      when: workspace_id is defined and workspace_id != ""
+
+    - name: Configure update management settings
+      ansible.builtin.template:
+        src: update_management_conf.j2
+        dest: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.d/update_management.conf"
+        owner: root
+        group: root
+        mode: 0644
+      when: workspace_id is defined and workspace_id != ""
+
+    - name: Enable automatic updates assessment
+      ansible.builtin.lineinfile:
+        path: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.conf"
+        line: 'include update_management.conf'
+        state: present
+      when: workspace_id is defined and workspace_id != ""
+      register: conf_updated
+
+    - name: Restart OMS agent after configuration update
+      ansible.builtin.service:
+        name: "{{ omsagent_service }}"
+        state: restarted
+      when:
+        - omsagent_service is defined
+        - conf_updated.changed | default(false)
+
+# Step 4: Install Azure Update Manager (AUM) for even better update management
+- name: Check if Azure Update Manager is already installed
+  ansible.builtin.stat:
+    path: /usr/bin/aum
+  register: aum_installed
+
+- name: Download Azure Update Manager installer
+  ansible.builtin.get_url:
+    url: https://aka.ms/aum-linux-installer
+    dest: /tmp/aum_installer.sh
+    mode: 0755
+  when: not aum_installed.stat.exists
+
+- name: Install Azure Update Manager
+  ansible.builtin.command: /tmp/aum_installer.sh
+  args:
+    creates: /usr/bin/aum
+  register: aum_install
+  when: not aum_installed.stat.exists
+
+- name: Clean up Azure Update Manager installation script
+  ansible.builtin.file:
+    path: /tmp/aum_installer.sh
+    state: absent
+  when: not aum_installed.stat.exists
+
+- name: Configure Azure Update Manager settings
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - aum config set UpdateSchedule "Every Saturday at 3:00 AM"
+    - aum config set AutoUpdate true
+  when: aum_installed.stat.exists or aum_install.changed | default(false)
+  changed_when: true
+
+- name: Check VM is registered with Azure Update Management
+  ansible.builtin.command: /opt/microsoft/omsagent/bin/omsadmin.sh -l
+  register: omsagent_status
+  changed_when: false
+
+- name: Display update management status
+  ansible.builtin.debug:
+    msg:
+      - "Azure Update Management configuration complete for {{ inventory_hostname }} (AWS Linux via Azure Arc)"
+      - "----------------------------------------------------------------"
+      - "Log Analytics Workspace ID: {{ workspace_id | default('Unknown') }}"
+      - "Agent Status: {{ 'Successfully onboarded' if (omsagent_status.stdout is defined and 'Successfully onboarded' in omsagent_status.stdout) else 'Configuration may require verification' }}"
+      - "Service Name: {{ omsagent_service | default('Unknown') }}"
+      - "Azure Update Manager (AUM): {{ 'Installed and configured' if (aum_installed.stat.exists or aum_install.changed | default(false)) else 'Not installed' }}"
+  register: omsagent_service_name
+  changed_when: false
+  when: omsagent_installed.stat.exists
+
+- name: Set service name fact
+  ansible.builtin.set_fact:
+    omsagent_service: "{{ omsagent_service_name.stdout }}"
+  when:
+    - omsagent_installed.stat.exists
+    - omsagent_service_name is defined
+    - omsagent_service_name.stdout is defined
+
+- name: Download OMS agent installer
+  ansible.builtin.get_url:
+    url: https://raw.githubusercontent.com/Microsoft/OMS-Agent-for-Linux/master/installer/scripts/onboard_agent.sh
+    dest: /tmp/onboard_agent.sh
+    mode: 0755
+  when: not omsagent_installed.stat.exists
+
+- name: Install OMS agent
+  ansible.builtin.command: >
+    /tmp/onboard_agent.sh
+    -w {{ log_analytics_workspace_id }}
+    -s {{ log_analytics_workspace_key }}
+  args:
+    creates: /opt/microsoft/omsagent/bin/omsadmin.sh
+  register: omsagent_install
+  when: not omsagent_installed.stat.exists
+
+# Re-detect the service name after installation
+- name: Re-determine OMS agent service name after installation
+  ansible.builtin.shell: |
+    set -e
+    # Look for workspace ID directories
+    if [ -d /etc/opt/microsoft/omsagent ]; then
+      workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$')
+      if [ -n "$workspace_id" ]; then
+        echo "omsagent-$workspace_id"
+      else
+        echo "omsagent"
+      fi
+    else
+      echo "omsagent"
+    fi
+  register: omsagent_service_name_new
+  changed_when: false
+  when: omsagent_install.changed | default(false)
+
+- name: Update service name fact after installation
+  ansible.builtin.set_fact:
+    omsagent_service: "{{ omsagent_service_name_new.stdout }}"
+  when:
+    - omsagent_install.changed | default(false)
+    - omsagent_service_name_new is defined
+    - omsagent_service_name_new.stdout is defined
+
+- name: Restart OMS agent with correct service name
+  ansible.builtin.service:
+    name: "{{ omsagent_service }}"
+    state: restarted
+  when:
+    - omsagent_service is defined
+    - omsagent_install.changed | default(false) or omsagent_installed.stat.exists
+
+# Step 3: Configure OMS agent with Update Management
+- name: Enable and configure UpdateManagement solution
+  block:
+    - name: Extract workspace ID from OMS agent config
+      ansible.builtin.shell: |
+        set -e
+        if [ -d /etc/opt/microsoft/omsagent ]; then
+          find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$')
+        fi
+      register: workspace_id_result
+      changed_when: false
+
+    - name: Set workspace ID fact
+      ansible.builtin.set_fact:
+        workspace_id: "{{ workspace_id_result.stdout }}"
+      when: workspace_id_result.stdout is defined and workspace_id_result.stdout != ""
+
+    - name: Create update management configuration directory
+      ansible.builtin.file:
+        path: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.d/"
+        state: directory
+        mode: 0755
+        recurse: yes
+      when: workspace_id is defined and workspace_id != ""
+
+    - name: Configure update management settings
+      ansible.builtin.template:
+        src: update_management_conf.j2
+        dest: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.d/update_management.conf"
+        owner: root
+        group: root
+        mode: 0644
+      when: workspace_id is defined and workspace_id != ""
+
+    - name: Enable automatic updates assessment
+      ansible.builtin.lineinfile:
+        path: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.conf"
+        line: 'include update_management.conf'
+        state: present
+      when: workspace_id is defined and workspace_id != ""
+      register: conf_updated
+
+    - name: Restart OMS agent after configuration update
+      ansible.builtin.service:
+        name: "{{ omsagent_service }}"
+        state: restarted
+      when:
+        - omsagent_service is defined
+        - conf_updated.changed | default(false)
+
+# Step 4: Install Azure Update Manager (AUM) for even better update management
+- name: Check if Azure Update Manager is already installed
+  ansible.builtin.stat:
+    path: /usr/bin/aum
+  register: aum_installed
+
+- name: Download Azure Update Manager installer
+  ansible.builtin.get_url:
+    url: https://aka.ms/aum-linux-installer
+    dest: /tmp/aum_installer.sh
+    mode: 0755
+  when: not aum_installed.stat.exists
+
+- name: Install Azure Update Manager
+  ansible.builtin.command: /tmp/aum_installer.sh
+  args:
+    creates: /usr/bin/aum
+  register: aum_install
+  when: not aum_installed.stat.exists
+
+- name: Clean up Azure Update Manager installation script
+  ansible.builtin.file:
+    path: /tmp/aum_installer.sh
+    state: absent
+  when: not aum_installed.stat.exists
+
+- name: Configure Azure Update Manager settings
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - aum config set UpdateSchedule "Every Saturday at 3:00 AM"
+    - aum config set AutoUpdate true
+  when: aum_installed.stat.exists or aum_install.changed | default(false)
+  changed_when: true
+
+- name: Check VM is registered with Azure Update Management
+  ansible.builtin.command: /opt/microsoft/omsagent/bin/omsadmin.sh -l
+  register: omsagent_status
+  changed_when: false
+
+- name: Display update management status
+  ansible.builtin.debug:
+    msg:
+      - "Azure Update Management configuration complete for {{ inventory_hostname }} (AWS Linux via Azure Arc)"
+      - "----------------------------------------------------------------"
+      - "Log Analytics Workspace ID: {{ workspace_id | default('Unknown') }}"
+      - "Agent Status: {{ 'Successfully onboarded' if (omsagent_status.stdout is defined and 'Successfully onboarded' in omsagent_status.stdout) else 'Configuration may require verification' }}"
+      - "Service Name: {{ omsagent_service | default('Unknown') }}"
+      - "Azure Update Manager (AUM): {{ 'Installed and configured' if (aum_installed.stat.exists or aum_install.changed | default(false)) else 'Not installed' }}"
+  register: omsagent_service_name_new
+  changed_when: false
+  when: omsagent_install.changed | default(false)
+
+- name: Update service name fact after installation
+  ansible.builtin.set_fact:
+    omsagent_service: "{{ omsagent_service_name_new.stdout }}"
+  when:
+    - omsagent_install.changed | default(false)
+    - omsagent_service_name_new is defined
+    - omsagent_service_name_new.stdout is defined
+
+- name: Restart OMS agent with correct service name
+  ansible.builtin.service:
+    name: "{{ omsagent_service }}"
+    state: restarted
+  when:
+    - omsagent_service is defined
+    - omsagent_install.changed | default(false) or omsagent_installed.stat.exists
+
+# Step 3: Configure OMS agent with Update Management
+- name: Enable and configure UpdateManagement solution
+  block:
+    - name: Extract workspace ID from OMS agent config
+      ansible.builtin.shell: |
+        set -e
+        if [ -d /etc/opt/microsoft/omsagent ]; then
+          find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$')
+        fi
+      register: workspace_id_result
+      changed_when: false
+
+    - name: Set workspace ID fact
+      ansible.builtin.set_fact:
+        workspace_id: "{{ workspace_id_result.stdout }}"
+      when: workspace_id_result.stdout is defined and workspace_id_result.stdout != ""
+
+    - name: Create update management configuration directory
+      ansible.builtin.file:
+        path: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.d/"
+        state: directory
+        mode: 0755
+        recurse: yes
+      when: workspace_id is defined and workspace_id != ""
+
+    - name: Configure update management settings
+      ansible.builtin.template:
+        src: update_management_conf.j2
+        dest: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.d/update_management.conf"
+        owner: root
+        group: root
+        mode: 0644
+      when: workspace_id is defined and workspace_id != ""
+
+    - name: Enable automatic updates assessment
+      ansible.builtin.lineinfile:
+        path: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.conf"
+        line: 'include update_management.conf'
+        state: present
+      when: workspace_id is defined and workspace_id != ""
+      register: conf_updated
+
+    - name: Restart OMS agent after configuration update
+      ansible.builtin.service:
+        name: "{{ omsagent_service }}"
+        state: restarted
+      when:
+        - omsagent_service is defined
+        - conf_updated.changed | default(false)
+
+# Step 4: Install Azure Update Manager (AUM) for even better update management
+- name: Check if Azure Update Manager is already installed
+  ansible.builtin.stat:
+    path: /usr/bin/aum
+  register: aum_installed
+
+- name: Download Azure Update Manager installer
+  ansible.builtin.get_url:
+    url: https://aka.ms/aum-linux-installer
+    dest: /tmp/aum_installer.sh
+    mode: 0755
+  when: not aum_installed.stat.exists
+
+- name: Install Azure Update Manager
+  ansible.builtin.command: /tmp/aum_installer.sh
+  args:
+    creates: /usr/bin/aum
+  register: aum_install
+  when: not aum_installed.stat.exists
+
+- name: Clean up Azure Update Manager installation script
+  ansible.builtin.file:
+    path: /tmp/aum_installer.sh
+    state: absent
+  when: not aum_installed.stat.exists
+
+- name: Configure Azure Update Manager settings
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - aum config set UpdateSchedule "Every Saturday at 3:00 AM"
+    - aum config set AutoUpdate true
+  when: aum_installed.stat.exists or aum_install.changed | default(false)
+  changed_when: true
+
+- name: Check VM is registered with Azure Update Management
+  ansible.builtin.command: /opt/microsoft/omsagent/bin/omsadmin.sh -l
+  register: omsagent_status
+  changed_when: false
+
+- name: Display update management status
+  ansible.builtin.debug:
+    msg:
+      - "Azure Update Management configuration complete for {{ inventory_hostname }} (AWS Linux via Azure Arc)"
+      - "----------------------------------------------------------------"
+      - "Log Analytics Workspace ID: {{ workspace_id | default('Unknown') }}"
+      - "Agent Status: {{ 'Successfully onboarded' if (omsagent_status.stdout is defined and 'Successfully onboarded' in omsagent_status.stdout) else 'Configuration may require verification' }}"
+      - "Service Name: {{ omsagent_service | default('Unknown') }}"
+      - "Azure Update Manager (AUM): {{ 'Installed and configured' if (aum_installed.stat.exists or aum_install.changed | default(false)) else 'Not installed' }}"
+  register: omsagent_service_name_new
+  changed_when: false
+  when: omsagent_install.changed | default(false)
+
+- name: Update service name fact after installation
+  ansible.builtin.set_fact:
+    omsagent_service: "{{ omsagent_service_name_new.stdout }}"
+  when:
+    - omsagent_install.changed | default(false)
+    - omsagent_service_name_new is defined
+    - omsagent_service_name_new.stdout is defined
+
+- name: Restart OMS agent with correct service name
+  ansible.builtin.service:
+    name: "{{ omsagent_service }}"
+    state: restarted
+  when:
+    - omsagent_service is defined
+    - omsagent_install.changed | default(false) or omsagent_installed.stat.exists
+
+# Step 3: Configure OMS agent with Update Management
+- name: Enable and configure UpdateManagement solution
+  block:
+    - name: Extract workspace ID from OMS agent config
+      ansible.builtin.shell: |
+        set -e
+        if [ -d /etc/opt/microsoft/omsagent ]; then
+          find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$')
+        fi
+      register: workspace_id_result
+      changed_when: false
+
+    - name: Set workspace ID fact
+      ansible.builtin.set_fact:
+        workspace_id: "{{ workspace_id_result.stdout }}"
+      when: workspace_id_result.stdout is defined and workspace_id_result.stdout != ""
+
+    - name: Create update management configuration directory
+      ansible.builtin.file:
+        path: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.d/"
+        state: directory
+        mode: 0755
+        recurse: yes
+      when: workspace_id is defined and workspace_id != ""
+
+    - name: Configure update management settings
+      ansible.builtin.template:
+        src: update_management_conf.j2
+        dest: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.d/update_management.conf"
+        owner: root
+        group: root
+        mode: 0644
+      when: workspace_id is defined and workspace_id != ""
+
+    - name: Enable automatic updates assessment
+      ansible.builtin.lineinfile:
+        path: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.conf"
+        line: 'include update_management.conf'
+        state: present
+      when: workspace_id is defined and workspace_id != ""
+      register: conf_updated
+
+    - name: Restart OMS agent after configuration update
+      ansible.builtin.service:
+        name: "{{ omsagent_service }}"
+        state: restarted
+      when:
+        - omsagent_service is defined
+        - conf_updated.changed | default(false)
+
+# Step 4: Install Azure Update Manager (AUM) for even better update management
+- name: Check if Azure Update Manager is already installed
+  ansible.builtin.stat:
+    path: /usr/bin/aum
+  register: aum_installed
+
+- name: Download Azure Update Manager installer
+  ansible.builtin.get_url:
+    url: https://aka.ms/aum-linux-installer
+    dest: /tmp/aum_installer.sh
+    mode: 0755
+  when: not aum_installed.stat.exists
+
+- name: Install Azure Update Manager
+  ansible.builtin.command: /tmp/aum_installer.sh
+  args:
+    creates: /usr/bin/aum
+  register: aum_install
+  when: not aum_installed.stat.exists
+
+- name: Clean up Azure Update Manager installation script
+  ansible.builtin.file:
+    path: /tmp/aum_installer.sh
+    state: absent
+  when: not aum_installed.stat.exists
+
+- name: Configure Azure Update Manager settings
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - aum config set UpdateSchedule "Every Saturday at 3:00 AM"
+    - aum config set AutoUpdate true
+  when: aum_installed.stat.exists or aum_install.changed | default(false)
+  changed_when: true
+
+- name: Check VM is registered with Azure Update Management
+  ansible.builtin.command: /opt/microsoft/omsagent/bin/omsadmin.sh -l
+  register: omsagent_status
+  changed_when: false
+
+- name: Display update management status
+  ansible.builtin.debug:
+    msg:
+      - "Azure Update Management configuration complete for {{ inventory_hostname }} (AWS Linux via Azure Arc)"
+      - "----------------------------------------------------------------"
+      - "Log Analytics Workspace ID: {{ workspace_id | default('Unknown') }}"
+      - "Agent Status: {{ 'Successfully onboarded' if (omsagent_status.stdout is defined and 'Successfully onboarded' in omsagent_status.stdout) else 'Configuration may require verification' }}"
+      - "Service Name: {{ omsagent_service | default('Unknown') }}"
+      - "Azure Update Manager (AUM): {{ 'Installed and configured' if (aum_installed.stat.exists or aum_install.changed | default(false)) else 'Not installed' }}"
+  changed_when: false
+  when: omsagent_installed.stat.exists
+
+- name: Set service name fact
+  ansible.builtin.set_fact:
+    omsagent_service: "{{ omsagent_service_name.stdout }}"
+  when:
+    - omsagent_installed.stat.exists
+    - omsagent_service_name is defined
+    - omsagent_service_name.stdout is defined
+
+- name: Download OMS agent installer
+  ansible.builtin.get_url:
+    url: https://raw.githubusercontent.com/Microsoft/OMS-Agent-for-Linux/master/installer/scripts/onboard_agent.sh
+    dest: /tmp/onboard_agent.sh
+    mode: 0755
+  when: not omsagent_installed.stat.exists
+
+- name: Install OMS agent
+  ansible.builtin.command: >
+    /tmp/onboard_agent.sh
+    -w {{ log_analytics_workspace_id }}
+    -s {{ log_analytics_workspace_key }}
+  args:
+    creates: /opt/microsoft/omsagent/bin/omsadmin.sh
+  register: omsagent_install
+  when: not omsagent_installed.stat.exists
+
+# Re-detect the service name after installation
+- name: Re-determine OMS agent service name after installation
+  ansible.builtin.shell: |
+    set -e
+    # Look for workspace ID directories
+    if [ -d /etc/opt/microsoft/omsagent ]; then
+      workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$')
+      if [ -n "$workspace_id" ]; then
+        echo "omsagent-$workspace_id"
+      else
+        echo "omsagent"
+      fi
+    else
+      echo "omsagent"
+    fi
+  register: omsagent_service_name_new
+  changed_when: false
+  when: omsagent_install.changed | default(false)
+
+- name: Update service name fact after installation
+  ansible.builtin.set_fact:
+    omsagent_service: "{{ omsagent_service_name_new.stdout }}"
+  when:
+    - omsagent_install.changed | default(false)
+    - omsagent_service_name_new is defined
+    - omsagent_service_name_new.stdout is defined
+
+- name: Restart OMS agent with correct service name
+  ansible.builtin.service:
+    name: "{{ omsagent_service }}"
+    state: restarted
+  when:
+    - omsagent_service is defined
+    - omsagent_install.changed | default(false) or omsagent_installed.stat.exists
+
+# Step 3: Configure OMS agent with Update Management
+- name: Enable and configure UpdateManagement solution
+  block:
+    - name: Extract workspace ID from OMS agent config
+      ansible.builtin.shell: |
+        set -e
+        if [ -d /etc/opt/microsoft/omsagent ]; then
+          find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$')
+        fi
+      register: workspace_id_result
+      changed_when: false
+
+    - name: Set workspace ID fact
+      ansible.builtin.set_fact:
+        workspace_id: "{{ workspace_id_result.stdout }}"
+      when: workspace_id_result.stdout is defined and workspace_id_result.stdout != ""
+
+    - name: Create update management configuration directory
+      ansible.builtin.file:
+        path: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.d/"
+        state: directory
+        mode: 0755
+        recurse: yes
+      when: workspace_id is defined and workspace_id != ""
+
+    - name: Configure update management settings
+      ansible.builtin.template:
+        src: update_management_conf.j2
+        dest: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.d/update_management.conf"
+        owner: root
+        group: root
+        mode: 0644
+      when: workspace_id is defined and workspace_id != ""
+
+    - name: Enable automatic updates assessment
+      ansible.builtin.lineinfile:
+        path: "/etc/opt/microsoft/omsagent/{{ workspace_id }}/conf/omsagent.conf"
+        line: 'include update_management.conf'
+        state: present
+      when: workspace_id is defined and workspace_id != ""
+      register: conf_updated
+
+    - name: Restart OMS agent after configuration update
+      ansible.builtin.service:
+        name: "{{ omsagent_service }}"
+        state: restarted
+      when:
+        - omsagent_service is defined
+        - conf_updated.changed | default(false)
+
+# Step 4: Install Azure Update Manager (AUM) for even better update management
+- name: Check if Azure Update Manager is already installed
+  ansible.builtin.stat:
+    path: /usr/bin/aum
+  register: aum_installed
+
+- name: Download Azure Update Manager installer
+  ansible.builtin.get_url:
+    url: https://aka.ms/aum-linux-installer
+    dest: /tmp/aum_installer.sh
+    mode: 0755
+  when: not aum_installed.stat.exists
+
+- name: Install Azure Update Manager
+  ansible.builtin.command: /tmp/aum_installer.sh
+  args:
+    creates: /usr/bin/aum
+  register: aum_install
+  when: not aum_installed.stat.exists
+
+- name: Clean up Azure Update Manager installation script
+  ansible.builtin.file:
+    path: /tmp/aum_installer.sh
+    state: absent
+  when: not aum_installed.stat.exists
+
+- name: Configure Azure Update Manager settings
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - aum config set UpdateSchedule "Every Saturday at 3:00 AM"
+    - aum config set AutoUpdate true
+  when: aum_installed.stat.exists or aum_install.changed | default(false)
+  changed_when: true
+
+- name: Check VM is registered with Azure Update Management
+  ansible.builtin.command: /opt/microsoft/omsagent/bin/omsadmin.sh -l
+  register: omsagent_status
+  changed_when: false
+
+- name: Display update management status
+  ansible.builtin.debug:
+    msg:
+      - "Azure Update Management configuration complete for {{ inventory_hostname }} (AWS Linux via Azure Arc)"
+      - "----------------------------------------------------------------"
+      - "Log Analytics Workspace ID: {{ workspace_id | default('Unknown') }}"
+      - "Agent Status: {{ 'Successfully onboarded' if (omsagent_status.stdout is defined and 'Successfully onboarded' in omsagent_status.stdout) else 'Configuration may require verification' }}"
+      - "Service Name: {{ omsagent_service | default('Unknown') }}"
+      - "Azure Update Manager (AUM): {{ 'Installed and configured' if (aum_installed.stat.exists or aum_install.changed | default(false)) else 'Not installed' }}"
