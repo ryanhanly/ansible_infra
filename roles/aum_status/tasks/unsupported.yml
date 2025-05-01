@@ -1,0 +1,13 @@
+---
+# Unsupported system handling - tasks/unsupported.yml
+# Purpose: Handle systems that are not supported by this role
+
+- name: Fail with unsupported message
+  ansible.builtin.fail:
+    msg: >
+      This host ({{ inventory_hostname }}) is not supported by the Azure Update Management status check.
+      Supported systems are:
+      - Azure Linux VMs
+      - AWS Linux VMs (via Azure Arc)
+      Detected system type: {{ 'Linux' if is_linux | default(false) else 'Windows' if is_windows | default(false) else 'Unknown' }}
+      Detected cloud provider: {{ cloud_provider | default('Unknown') }}

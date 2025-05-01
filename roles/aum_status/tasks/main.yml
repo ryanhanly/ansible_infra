@@ -1,0 +1,13 @@
+---
+# Main task file for aum_status role
+# This role checks the status of Azure Update Management components
+
+- name: Include task file based on cloud provider
+  ansible.builtin.include_tasks: "{{ task_file }}"
+  vars:
+    task_file: >-
+      {{
+        'status_az_lnx.yml' if (is_linux | bool) and (cloud_provider == 'azure') else
+        'status_aws_lnx.yml' if (is_linux | bool) and (cloud_provider == 'aws') else
+        'unsupported.yml'
+      }}

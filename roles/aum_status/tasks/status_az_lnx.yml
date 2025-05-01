@@ -1,0 +1,189 @@
+---
+# Azure Linux Update Management Status - tasks/status_az_lnx.yml
+# Purpose: Check status of Azure Update Management components on Azure Linux VMs
+
+- name: Ensure target is Azure Linux VM
+  ansible.builtin.assert:
+    that:
+      - is_linux | bool
+      - cloud_provider == 'azure'
+    fail_msg: "This task is intended for Azure Linux VMs only"
+  when: unsupported_systems_handling == 'fail'
+
+- name: Warn about unsupported system
+  ansible.builtin.debug:
+    msg: "Warning: This task is intended for Azure Linux VMs only. Current system may not be supported."
+  when:
+    - unsupported_systems_handling == 'warn'
+    - not (is_linux | bool and cloud_provider == 'azure')
+
+- name: Skip tasks for unsupported systems
+  ansible.builtin.meta: end_host
+  when:
+    - unsupported_systems_handling != 'fail'
+    - not (is_linux | bool and cloud_provider == 'azure')
+
+# Check for required binaries and paths
+- name: Check for required paths
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+  register: "path_check_{{ item.path | basename | regex_replace('[^a-zA-Z0-9_]', '_') }}"
+  loop: "{{ check_paths }}"
+  when: check_paths is defined
+
+- name: Check if OMS agent installation directory exists
+  ansible.builtin.stat:
+    path: /opt/microsoft/omsagent
+  register: omsagent_dir
+
+- name: Set OMS agent installation status
+  ansible.builtin.set_fact:
+    omsagent_installed: "{{ omsagent_dir.stat.exists | default(false) }}"
+
+- name: Check for Azure Update Manager (AUM)
+  ansible.builtin.stat:
+    path: /usr/bin/aum
+  register: aum_binary
+
+- name: Set AUM status
+  ansible.builtin.set_fact:
+    aum_installed: "{{ aum_binary.stat.exists | default(false) }}"
+
+# Check service status
+- name: Get service facts
+  ansible.builtin.service_facts:
+
+- name: Determine OMS agent service name
+  ansible.builtin.shell: |
+    set -e
+    # Look for workspace ID directories
+    if [ -d /etc/opt/microsoft/omsagent ]; then
+      workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent
+    | head -1 | xargs basename)
+      if [ -n "$workspace_id" ]; then
+        echo "omsagent-$workspace_id"
+      else
+        echo "omsagent"
+      fi
+    else
+      echo "omsagent"
+    fi
+  register: omsagent_service_name
+  changed_when: false
+  when: omsagent_installed
+
+- name: Set service running status
+  ansible.builtin.set_fact:
+    omsagent_service: "{{ omsagent_service_name.stdout }}"
+    omsagent_running: "{{ ansible_facts.services[omsagent_service_name.stdout + '.service'] is defined and ansible_facts.services[omsagent_service_name.stdout + '.service'].state == 'running' }}"
+  when:
+    - omsagent_installed
+    - omsagent_service_name is defined
+    - omsagent_service_name.stdout is defined
+  ignore_errors: yes
+
+# Check services from the check_services list
+- name: Check status of monitoring services
+  ansible.builtin.set_fact:
+    service_status: "{{ service_status | default({}) | combine({item:
+      {'exists': ansible_facts.services[item + '.service'] is defined,
+       'running': ansible_facts.services[item + '.service'] is defined and ansible_facts.services[item + '.service'].state == 'running',
+       'enabled': ansible_facts.services[item + '.service'] is defined and ansible_facts.services[item + '.service'].status == 'enabled'}
+      }) }}"
+  loop: "{{ check_services }}"
+  when: check_services is defined
+  ignore_errors: yes
+
+# Check agent onboarding status
+- name: Check if agent is onboarded to workspace
+  ansible.builtin.command: /opt/microsoft/omsagent/bin/omsadmin.sh -l
+  register: omsagent_status
+  changed_when: false
+  when:
+    - omsagent_installed
+    - path_check_omsadmin_sh is defined
+    - path_check_omsadmin_sh.stat.exists | default(false)
+  ignore_errors: yes
+
+# Extract workspace ID
+- name: Extract workspace ID from OMS agent config
+  ansible.builtin.shell: |
+    set -e
+    if [ -d /etc/opt/microsoft/omsagent ]; then
+      find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent
+    | head -1 | xargs basename
+    fi
+  register: workspace_id_result
+  changed_when: false
+  when: omsagent_installed
+  ignore_errors: yes
+
+- name: Set workspace ID fact
+  ansible.builtin.set_fact:
+    workspace_id: "{{ workspace_id_result.stdout }}"
+  when:
+    - omsagent_installed
+    - workspace_id_result is defined
+    - workspace_id_result.stdout is defined and workspace_id_result.stdout != ""
+
+# Check configuration files
+- name: Check update management configuration
+  ansible.builtin.stat:
+    path: "/etc/opt/microsoft/omsagent/{{ workspace_id | default('') }}/conf/omsagent.d/update_management.conf"
+  register: update_mgmt_conf
+  when:
+    - omsagent_installed
+    - workspace_id is defined and workspace_id != ""
+
+# Check AUM configuration if installed
+- name: Check Azure Update Manager configuration
+  ansible.builtin.command: aum config get
+  register: aum_config
+  changed_when: false
+  when: aum_installed
+  ignore_errors: yes
+
+# Get update schedule if possible
+- name: Extract update schedule
+  ansible.builtin.set_fact:
+    update_schedule: "{{ aum_config.stdout_lines | select('search', 'UpdateSchedule') | list | first | regex_replace('.*UpdateSchedule:\\s+(.*), '\\1') }}"
+  when:
+    - aum_installed
+    - aum_config is defined
+    - aum_config.stdout_lines is defined
+    - aum_config.stdout_lines | select('search', 'UpdateSchedule') | list | length > 0
+    - show_update_schedule
+  ignore_errors: yes
+
+# Display detailed status information
+- name: Display detailed agent status (normal output)
+  ansible.builtin.debug:
+    msg:
+      - "Azure Update Management Status for {{ inventory_hostname }}"
+      - "-------------------------------------------"
+      - "Agent Installed: {{ omsagent_installed | default(false) }}"
+      - "Agent Running: {{ omsagent_running | default(false) }}"
+      - "Update Management Configured: {{ update_mgmt_conf.stat.exists | default(false) if update_mgmt_conf is defined else false }}"
+      - "Azure Update Manager (AUM): {{ 'Installed' if aum_installed else 'Not installed' }}"
+      - "{{ 'Update Schedule: ' + update_schedule if update_schedule is defined else '' }}"
+  when: not verbose_output
+
+- name: Display detailed agent status (verbose output)
+  ansible.builtin.debug:
+    msg:
+      - "Azure Update Management Status for {{ inventory_hostname }}"
+      - "-------------------------------------------"
+      - "OMS Agent:"
+      - "  - Installed: {{ omsagent_installed | default(false) }}"
+      - "  - Service Name: {{ omsagent_service | default('Not determined') }}"
+      - "  - Running: {{ omsagent_running | default(false) }}"
+      - "  - Binary Path: {{ path_check_omsadmin_sh.stat.exists | default(false) }}"
+      - "{{ '  - Workspace ID: ' + workspace_id if workspace_id is defined and show_workspace_details else '  - Workspace ID: Not determined' }}"
+      - "  - Update Management Config: {{ update_mgmt_conf.stat.exists | default(false) if update_mgmt_conf is defined else false }}"
+      - "  - Agent Onboarding Status: {{ 'Successfully onboarded' if (omsagent_status.stdout is defined and 'Successfully onboarded' in omsagent_status.stdout) else 'Not onboarded or status unknown' }}"
+      - "Azure Update Manager (AUM):"
+      - "  - Installed: {{ aum_installed | default(false) }}"
+      - "{{ '  - Update Schedule: ' + update_schedule if update_schedule is defined else '  - Configuration: Not determined or not configured' }}"
+      - "Services Status:"
+      - "{{ service_status | to_nice_yaml | indent(2) if service_status is defined else '  No service status information available' }}"
+  when: verbose_output
