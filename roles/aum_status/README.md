@@ -1,38 +1,169 @@
-Role Name
-=========
+# Azure Update Management Status Role
 
-A brief description of the role goes here.
+This role checks the status of Azure Update Management components on target systems with extensive configuration options.
 
-Requirements
-------------
+## Features
 
-Any pre-requisites that may not be covered by Ansible itself or the role should be mentioned here. For instance, if the role uses the EC2 module, it may be a good idea to mention in this section that the boto package is required.
+- Detects if OMS Agent is installed
+- Checks if OMS Agent service is running
+- Determines the correct OMS Agent service name with workspace ID
+- Verifies if the agent is properly onboarded to a Log Analytics workspace
+- Checks if Update Management configuration is present
+- For AWS hosts, also checks Azure Arc agent status
+- Supports configurable verbosity levels
+- Checks status of multiple related services
+- Exports status data as facts for reporting
 
-Role Variables
---------------
+## Requirements
 
-A description of the settable variables for this role should go here, including any variables that are in defaults/main.yml, vars/main.yml, and any variables that can/should be set via parameters to the role. Any variables that are read from other roles and/or the global scope (ie. hostvars, group vars, etc.) should be mentioned here as well.
+- Ansible 2.9+
+- SSH access to target Linux systems
+- Target systems must be Azure Linux VMs or AWS Linux VMs (via Azure Arc)
 
-Dependencies
-------------
+## Role Variables
 
-A list of other roles hosted on Galaxy should go here, plus any details in regards to parameters that may need to be set for other roles, or variables that are used from other roles.
+### Default Variables
 
-Example Playbook
-----------------
+The following variables can be customized (defined in `defaults/main.yml`):
 
-Including an example of how to use your role (for instance, with variables passed in as parameters) is always nice for users too:
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `verbose_output` | Enable detailed diagnostic output | `true` |
+| `unsupported_systems_handling` | How to handle unsupported systems ('fail', 'warn', 'skip') | `warn` |
+| `check_services` | List of services to check status | `['omsagent', 'himds', 'gcad', 'mdsd']` |
+| `check_paths` | List of paths to check (with descriptions) | See defaults file |
+| `show_workspace_details` | Show Log Analytics workspace details | `true` |
+| `show_service_status` | Show service status details | `true` |
+| `show_config_status` | Show configuration status | `true` |
+| `show_update_schedule` | Show update schedule if configured | `true` |
 
-    - hosts: servers
-      roles:
-         - { role: username.rolename, x: 42 }
+### Shared Variables
 
-License
--------
+This role uses variables defined in the `vars/main.yml` file, which should match those in the `aum_install` role:
 
-BSD
+- `automation_account_id`: ID of the Azure Automation account
+- `log_analytics_workspace_id`: ID of the Log Analytics workspace
+- `log_analytics_workspace_key`: Key for the Log Analytics workspace
 
-Author Information
-------------------
+### Output Variables
 
-An optional section for the role authors to include contact information, or a website (HTML is not allowed).
+The role sets the following facts that can be used by other tasks:
+
+- `aum_status`: A dictionary containing the comprehensive status information
+  - `host`: The hostname
+  - `os_type`: Operating system type (linux/windows/unknown)
+  - `cloud_provider`: Cloud provider (azure/aws/unknown)
+  - `check_time`: ISO timestamp of the check
+  - `status`: Overall status (healthy/unhealthy)
+
+## Supported Systems
+
+The role can check Azure Update Management status on:
+
+- **Azure Linux VMs**: Direct OMS agent and AUM installation
+- **AWS Linux VMs**: Via Azure Arc with OMS agent and AUM
+
+## Example Playbooks
+
+### Basic Usage
+
+```yaml
+- name: Check Azure Update Management status
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    - name: Set OS facts
+      ansible.builtin.set_fact:
+        is_linux: "{{ ansible_system == 'Linux' }}"
+        is_windows: "{{ ansible_system == 'Win32NT' }}"
+
+    - name: Get cloud provider information
+      ansible.builtin.include_role:
+        name: common
+        tasks_from: cloud_info_linux.yml
+      when: is_linux | bool
+
+    - name: Check update management status
+      ansible.builtin.include_role:
+        name: aum_status
+      when: is_linux | bool
+```
+
+### Advanced Usage with Custom Settings
+
+```yaml
+- name: Check Azure Update Management status with custom settings
+  hosts: all
+  gather_facts: true
+
+  vars:
+    # Custom role settings
+    verbose_output: true
+    unsupported_systems_handling: 'warn'
+    check_services:
+      - omsagent
+      - mdsd
+    check_paths:
+      - path: /opt/microsoft/omsagent/bin/omsadmin.sh
+        description: "OMS Agent binary"
+      - path: /usr/bin/aum
+        description: "Azure Update Manager binary"
+
+  tasks:
+    - name: Set OS facts
+      ansible.builtin.set_fact:
+        is_linux: "{{ ansible_system == 'Linux' }}"
+        is_windows: "{{ ansible_system == 'Win32NT' }}"
+
+    - name: Get cloud provider information
+      ansible.builtin.include_role:
+        name: common
+        tasks_from: cloud_info_linux.yml
+      when: is_linux | bool
+
+    - name: Check update management status
+      ansible.builtin.include_role:
+        name: aum_status
+      when: is_linux | bool
+
+    # Use the exported facts
+    - name: Report on unhealthy systems
+      ansible.builtin.debug:
+        msg: "System {{ inventory_hostname }} needs attention"
+      when:
+        - aum_status is defined
+        - aum_status.status == 'unhealthy'
+```
+
+## Handling Special Cases
+
+### Unsupported Systems
+
+The role handles unsupported systems based on the `unsupported_systems_handling` variable:
+
+- `fail`: Fails immediately with an error message
+- `warn`: Shows a warning but continues with other hosts
+- `skip`: Silently skips unsupported hosts
+
+### Troubleshooting
+
+If you see unexpected results:
+
+1. Run with `verbose_output: true` to get detailed diagnostics
+2. Check the status of individual services using `check_services`
+3. Verify if the correct paths are detected using `check_paths`
+
+## Integration with aum_install Role
+
+This role is designed to work alongside the `aum_install` role:
+
+1. Run `aum_status` first to check current state
+2. Use `aum_install` only if needed
+3. Run `aum_status` again to verify successful installation
+
+See the `aum-main.yml` playbook for a complete example of this workflow.
+
+## License
+
+MIT

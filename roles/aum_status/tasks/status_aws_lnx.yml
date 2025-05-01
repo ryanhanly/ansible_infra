@@ -8,6 +8,28 @@
       - is_linux | bool
       - cloud_provider == 'aws'
     fail_msg: "This task is intended for AWS Linux VMs only"
+  when: unsupported_systems_handling == 'fail'
+
+- name: Warn about unsupported system
+  ansible.builtin.debug:
+    msg: "Warning: This task is intended for AWS Linux VMs only. Current system may not be supported."
+  when:
+    - unsupported_systems_handling == 'warn'
+    - not (is_linux | bool and cloud_provider == 'aws')
+
+- name: Skip tasks for unsupported systems
+  ansible.builtin.meta: end_host
+  when:
+    - unsupported_systems_handling != 'fail'
+    - not (is_linux | bool and cloud_provider == 'aws')
+
+# Check for required binaries and paths
+- name: Check for required paths
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+  register: "path_check_{{ item.path | basename | regex_replace('[^a-zA-Z0-9_]', '_') }}"
+  loop: "{{ check_paths }}"
+  when: check_paths is defined
 
 # Check Azure Arc Agent status
 - name: Check if Azure Arc agent is installed
@@ -26,9 +48,9 @@
   failed_when: false
   when: arc_agent_installed
 
-- name: Check Azure Arc service status
+# Get all service statuses
+- name: Get service facts
   ansible.builtin.service_facts:
-  when: arc_agent_installed
 
 - name: Set Azure Arc service status
   ansible.builtin.set_fact:
@@ -36,7 +58,19 @@
   when: arc_agent_installed
   ignore_errors: yes
 
-# Check OMS agent status (same as Azure Linux but may have different configuration on Arc-enabled servers)
+# Check services from the check_services list
+- name: Check status of monitoring services
+  ansible.builtin.set_fact:
+    service_status: "{{ service_status | default({}) | combine({item:
+      {'exists': ansible_facts.services[item + '.service'] is defined,
+       'running': ansible_facts.services[item + '.service'] is defined and ansible_facts.services[item + '.service'].state == 'running',
+       'enabled': ansible_facts.services[item + '.service'] is defined and ansible_facts.services[item + '.service'].status == 'enabled'}
+      }) }}"
+  loop: "{{ check_services }}"
+  when: check_services is defined
+  ignore_errors: yes
+
+# Check OMS agent status
 - name: Check if OMS agent installation directory exists
   ansible.builtin.stat:
     path: /opt/microsoft/omsagent
@@ -46,26 +80,47 @@
   ansible.builtin.set_fact:
     omsagent_installed: "{{ omsagent_dir.stat.exists | default(false) }}"
 
-- name: Check OMS agent binary
-  ansible.builtin.stat:
-    path: /opt/microsoft/omsagent/bin/omsadmin.sh
-  register: omsagent_binary
-  when: omsagent_installed
-
 - name: Determine OMS agent service name
   ansible.builtin.shell: |
     set -e
     # Look for workspace ID directories
     if [ -d /etc/opt/microsoft/omsagent ]; then
-      workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$' | head -1 | xargs basename)
-      if [ -n "$workspace_id" ]; then
-        echo "omsagent-$workspace_id"
-      else
-        echo "omsagent"
-      fi
-    else
-      echo "omsagent"
-    fi
+      workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagentresult.stdout is defined and workspace_id_result.stdout != ""
+
+# Check for Azure Update Manager (AUM) on AWS
+- name: Check for Azure Update Manager binary
+  ansible.builtin.stat:
+    path: /usr/bin/aum
+  register: aum_binary
+
+- name: Set AUM status
+  ansible.builtin.set_fact:
+    aum_installed: "{{ aum_binary.stat.exists | default(false) }}"
+
+- name: Check AUM configuration
+  ansible.builtin.command: aum config get
+  register: aum_config
+  changed_when: false
+  when: aum_installed
+  failed_when: false
+
+- name: Display detailed agent status
+  ansible.builtin.debug:
+    msg:
+      - "Azure Update Management Status for {{ inventory_hostname }} (AWS Linux via Azure Arc)"
+      - "-------------------------------------------"
+      - "Azure Arc Agent:"
+      - "  - Installed: {{ arc_agent_installed | default(false) }}"
+      - "  - Running: {{ arc_service_running | default(false) }}"
+      - "  - Status: {{ 'Connected' if (arc_status.stdout is defined and 'Connected' in arc_status.stdout) else 'Not connected or status unknown' }}"
+      - "OMS Agent:"
+      - "  - Installed: {{ omsagent_installed | default(false) }}"
+      - "  - Service Name: {{ omsagent_service | default('Not determined') }}"
+      - "  - Running: {{ omsagent_running | default(false) }}"
+      - "  - Workspace ID: {{ workspace_id | default('Not onboarded') }}"
+      - "Azure Update Manager (AUM):"
+      - "  - Installed: {{ aum_installed | default(false) }}"
+      - "  - Configuration: {{ aum_config.stdout_lines | default(['Not configured']) if aum_installed else ['Not installed'] }}"
   register: omsagent_service_name
   changed_when: false
   when: omsagent_installed
@@ -90,8 +145,42 @@
   ansible.builtin.shell: |
     set -e
     if [ -d /etc/opt/microsoft/omsagent ]; then
-      find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$' | head -1 | xargs basename
-    fi
+      find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagentresult.stdout is defined and workspace_id_result.stdout != ""
+
+# Check for Azure Update Manager (AUM) on AWS
+- name: Check for Azure Update Manager binary
+  ansible.builtin.stat:
+    path: /usr/bin/aum
+  register: aum_binary
+
+- name: Set AUM status
+  ansible.builtin.set_fact:
+    aum_installed: "{{ aum_binary.stat.exists | default(false) }}"
+
+- name: Check AUM configuration
+  ansible.builtin.command: aum config get
+  register: aum_config
+  changed_when: false
+  when: aum_installed
+  failed_when: false
+
+- name: Display detailed agent status
+  ansible.builtin.debug:
+    msg:
+      - "Azure Update Management Status for {{ inventory_hostname }} (AWS Linux via Azure Arc)"
+      - "-------------------------------------------"
+      - "Azure Arc Agent:"
+      - "  - Installed: {{ arc_agent_installed | default(false) }}"
+      - "  - Running: {{ arc_service_running | default(false) }}"
+      - "  - Status: {{ 'Connected' if (arc_status.stdout is defined and 'Connected' in arc_status.stdout) else 'Not connected or status unknown' }}"
+      - "OMS Agent:"
+      - "  - Installed: {{ omsagent_installed | default(false) }}"
+      - "  - Service Name: {{ omsagent_service | default('Not determined') }}"
+      - "  - Running: {{ omsagent_running | default(false) }}"
+      - "  - Workspace ID: {{ workspace_id | default('Not onboarded') }}"
+      - "Azure Update Manager (AUM):"
+      - "  - Installed: {{ aum_installed | default(false) }}"
+      - "  - Configuration: {{ aum_config.stdout_lines | default(['Not configured']) if aum_installed else ['Not installed'] }}"
   register: workspace_id_result
   changed_when: false
   when: omsagent_installed
@@ -103,6 +192,115 @@
     - omsagent_installed
     - workspace_id_result is defined
     - workspace_id_result.stdout is defined and workspace_id_result.stdout != ""
+
+- name: Check update management configuration
+  ansible.builtin.stat:
+    path: "/etc/opt/microsoft/omsagent/{{ workspace_id | default('') }}/conf/omsagent.d/update_management.conf"
+  register: update_mgmt_conf
+  when:
+    - omsagent_installed
+    - workspace_id is defined and workspace_id != ""
+
+# Check for Azure Update Manager (AUM) on AWS
+- name: Check for Azure Update Manager binary
+  ansible.builtin.stat:
+    path: /usr/bin/aum
+  register: aum_binary
+
+- name: Set AUM status
+  ansible.builtin.set_fact:
+    aum_installed: "{{ aum_binary.stat.exists | default(false) }}"
+
+- name: Check AUM configuration
+  ansible.builtin.command: aum config get
+  register: aum_config
+  changed_when: false
+  when: aum_installed
+  failed_when: false
+
+# Get update schedule if possible
+- name: Extract update schedule
+  ansible.builtin.set_fact:
+    update_schedule: "{{ aum_config.stdout_lines | select('search', 'UpdateSchedule') | list | first | regex_replace('.*UpdateSchedule:\\s+(.*)result.stdout is defined and workspace_id_result.stdout != ""
+
+# Check for Azure Update Manager (AUM) on AWS
+- name: Check for Azure Update Manager binary
+  ansible.builtin.stat:
+    path: /usr/bin/aum
+  register: aum_binary
+
+- name: Set AUM status
+  ansible.builtin.set_fact:
+    aum_installed: "{{ aum_binary.stat.exists | default(false) }}"
+
+- name: Check AUM configuration
+  ansible.builtin.command: aum config get
+  register: aum_config
+  changed_when: false
+  when: aum_installed
+  failed_when: false
+
+- name: Display detailed agent status
+  ansible.builtin.debug:
+    msg:
+      - "Azure Update Management Status for {{ inventory_hostname }} (AWS Linux via Azure Arc)"
+      - "-------------------------------------------"
+      - "Azure Arc Agent:"
+      - "  - Installed: {{ arc_agent_installed | default(false) }}"
+      - "  - Running: {{ arc_service_running | default(false) }}"
+      - "  - Status: {{ 'Connected' if (arc_status.stdout is defined and 'Connected' in arc_status.stdout) else 'Not connected or status unknown' }}"
+      - "OMS Agent:"
+      - "  - Installed: {{ omsagent_installed | default(false) }}"
+      - "  - Service Name: {{ omsagent_service | default('Not determined') }}"
+      - "  - Running: {{ omsagent_running | default(false) }}"
+      - "  - Workspace ID: {{ workspace_id | default('Not onboarded') }}"
+      - "Azure Update Manager (AUM):"
+      - "  - Installed: {{ aum_installed | default(false) }}"
+      - "  - Configuration: {{ aum_config.stdout_lines | default(['Not configured']) if aum_installed else ['Not installed'] }}"
+  when:
+    - aum_installed
+    - aum_config is defined
+    - aum_config.stdout_lines is defined
+    - aum_config.stdout_lines | select('search', 'UpdateSchedule') | list | length > 0
+    - show_update_schedule
+  ignore_errors: yes
+
+# Display detailed status information
+- name: Display detailed agent status (normal output)
+  ansible.builtin.debug:
+    msg:
+      - "Azure Update Management Status for {{ inventory_hostname }} (AWS Linux via Azure Arc)"
+      - "-------------------------------------------"
+      - "Azure Arc Agent Installed: {{ arc_agent_installed | default(false) }}"
+      - "Azure Arc Agent Running: {{ arc_service_running | default(false) }}"
+      - "OMS Agent Installed: {{ omsagent_installed | default(false) }}"
+      - "OMS Agent Running: {{ omsagent_running | default(false) }}"
+      - "Update Management Configured: {{ update_mgmt_conf.stat.exists | default(false) if update_mgmt_conf is defined else false }}"
+      - "Azure Update Manager (AUM): {{ 'Installed' if aum_installed else 'Not installed' }}"
+      - "{{ 'Update Schedule: ' + update_schedule if update_schedule is defined else '' }}"
+  when: not verbose_output
+
+- name: Display detailed agent status (verbose output)
+  ansible.builtin.debug:
+    msg:
+      - "Azure Update Management Status for {{ inventory_hostname }} (AWS Linux via Azure Arc)"
+      - "-------------------------------------------"
+      - "Azure Arc Agent:"
+      - "  - Installed: {{ arc_agent_installed | default(false) }}"
+      - "  - Running: {{ arc_service_running | default(false) }}"
+      - "  - Status: {{ 'Connected' if (arc_status.stdout is defined and 'Connected' in arc_status.stdout) else 'Not connected or status unknown' }}"
+      - "OMS Agent:"
+      - "  - Installed: {{ omsagent_installed | default(false) }}"
+      - "  - Service Name: {{ omsagent_service | default('Not determined') }}"
+      - "  - Running: {{ omsagent_running | default(false) }}"
+      - "{{ '  - Workspace ID: ' + workspace_id if workspace_id is defined and show_workspace_details else '  - Workspace ID: Not determined' }}"
+      - "  - Update Management Config: {{ update_mgmt_conf.stat.exists | default(false) if update_mgmt_conf is defined else false }}"
+      - "Azure Update Manager (AUM):"
+      - "  - Installed: {{ aum_installed | default(false) }}"
+      - "{{ '  - Update Schedule: ' + update_schedule if update_schedule is defined else '  - Configuration: Not determined or not configured' }}"
+      - "Services Status:"
+      - "{{ service_status | to_nice_yaml | indent(2) if service_status is defined else '  No service status information available' }}"
+  when: verbose_outputresult.stdout is defined and workspace_id_result.stdout != ""
 
 # Check for Azure Update Manager (AUM) on AWS
 - name: Check for Azure Update Manager binary

@@ -2,6 +2,22 @@
 # Main task file for aum_status role
 # This role checks the status of Azure Update Management components
 
+# Initialize standard facts needed across all tasks
+- name: Initialize facts dictionary
+  ansible.builtin.set_fact:
+    aum_facts: {}
+
+- name: Set component facts
+  ansible.builtin.set_fact:
+    aum_facts: "{{ aum_facts | combine({
+      'host': inventory_hostname,
+      'os_type': 'linux' if is_linux | default(false) else 'windows' if is_windows | default(false) else 'unknown',
+      'cloud_provider': cloud_provider | default('unknown'),
+      'check_time': ansible_date_time.iso8601 if ansible_date_time is defined else 'unknown',
+      'status': 'pending'
+      }) }}"
+
+# Include the appropriate task file based on the system type
 - name: Include task file based on cloud provider
   ansible.builtin.include_tasks: "{{ task_file }}"
   vars:
@@ -11,3 +27,18 @@
         'status_aws_lnx.yml' if (is_linux | bool) and (cloud_provider == 'aws') else
         'unsupported.yml'
       }}
+
+# Save all gathered facts for future use
+- name: Summarize status
+  ansible.builtin.set_fact:
+    aum_facts: "{{ aum_facts | combine({
+      'status': 'healthy' if (
+        (omsagent_installed | default(false)) and
+        (omsagent_running | default(false)) and
+        (update_mgmt_conf.stat.exists | default(false) if update_mgmt_conf is defined else false)
+      ) else 'unhealthy'
+      }) }}"
+
+- name: Export facts
+  ansible.builtin.set_fact:
+    aum_status: "{{ aum_facts }}"

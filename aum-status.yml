@@ -1,0 +1,35 @@
+---
+# Playbook: aum-status.yml
+#
+# Purpose: Check Azure Update Management status on all hosts or a specific host
+#
+# Usage:
+#   For all hosts: ansible-playbook aum-status.yml
+#   For specific host: ansible-playbook aum-status.yml -e "target_server=servername"
+
+- name: Check Azure Update Management status
+  hosts: "{{ target_server | default('all') }}"
+  gather_facts: true
+
+  tasks:
+    - name: Set OS facts
+      ansible.builtin.set_fact:
+        is_linux: "{{ ansible_system == 'Linux' }}"
+        is_windows: "{{ ansible_system == 'Win32NT' }}"
+
+    - name: Get Linux Hosting Information
+      ansible.builtin.include_role:
+        name: common
+        tasks_from: cloud_info_linux.yml
+      when: is_linux | bool
+
+    - name: Get Linux OS Detailed Information
+      ansible.builtin.include_role:
+        name: common
+        tasks_from: linux_os_info.yml
+      when: is_linux | bool
+
+    - name: Check Azure Update Management status
+      ansible.builtin.include_role:
+        name: aum_status
+      when: is_linux | bool
