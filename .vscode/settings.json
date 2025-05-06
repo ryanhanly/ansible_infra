@@ -1,4 +1,5 @@
 {
     "ansible.lightspeed.enabled": false,
-    "ansible.lightspeed.suggestions.enabled": false
+    "ansible.lightspeed.suggestions.enabled": false,
+    "ansible.python.interpreterPath": "/bin/python3"
 }
