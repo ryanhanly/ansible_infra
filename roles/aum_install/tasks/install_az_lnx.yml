@@ -49,21 +49,39 @@
     path: /opt/microsoft/omsagent/bin/omsadmin.sh
   register: omsagent_installed
 
+- ansible.builtin.debug:
+   var=omsagent_installed
+
 # Determine the correct OMS service name before trying to restart it
 - name: Determine OMS agent service name (if already installed)
   ansible.builtin.shell: |
     set -e
-    # Look for workspace ID directories
     if [ -d /etc/opt/microsoft/omsagent ]; then
-      workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$')
+      workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$' | head -n 1 | xargs -n 1 basename 2>/dev/null)
+      if [ -n "$workspace_id" ]; then
+        echo "omsagent-$workspace_id"
+      else
+        echo "omsagent"
+      fi
+    else
+      echo "omsagent"
+    fi
+  register: omsagent_service_name
+  changed_when: false
+  when: omsagent_installed.stat.exists
+
+- ansible.builtin.debug:
+    var=omsagent_service_name
 
 - name: Set service name fact
   ansible.builtin.set_fact:
     omsagent_service: "{{ omsagent_service_name.stdout }}"
   when:
     - omsagent_installed.stat.exists
-    - omsagent_service_name is defined
     - omsagent_service_name.stdout is defined
+
+- ansible.builtin.debug:
+    var=omsagent_service
 
 - name: Download OMS agent installer
   ansible.builtin.get_url:
@@ -82,20 +100,33 @@
   register: omsagent_install
   when: not omsagent_installed.stat.exists
 
+- ansible.builtin.debug:
+    var=omsagent_install
+
 # Re-detect the service name after installation
 - name: Re-determine OMS agent service name after installation
   ansible.builtin.shell: |
     set -e
-    # Look for workspace ID directories
     if [ -d /etc/opt/microsoft/omsagent ]; then
-      workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$')
+      workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$' | head -n 1 | xargs -n 1 basename 2>/dev/null)
+      if [ -n "$workspace_id" ]; then
+        echo "omsagent-$workspace_id"
+      else
+        echo "omsagent"
+      fi
+    else
+      echo "omsagent"
+    fi
+  register: omsagent_service_name_new
+  when:
+    - not omsagent_installed.stat.exists
+    - omsagent_installed.stat.exists
 
 - name: Update service name fact after installation
   ansible.builtin.set_fact:
     omsagent_service: "{{ omsagent_service_name_new.stdout }}"
   when:
     - omsagent_install.changed | default(false)
-    - omsagent_service_name_new is defined
     - omsagent_service_name_new.stdout is defined
 
 - name: Restart OMS agent with correct service name
