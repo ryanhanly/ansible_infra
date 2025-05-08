@@ -28,14 +28,13 @@
         'unsupported.yml'
       }}
 
-# Save all gathered facts for future use
+# Summarize update management status - only focusing on native updates and AUM
 - name: Summarize status
   ansible.builtin.set_fact:
     aum_facts: "{{ aum_facts | combine({
       'status': 'healthy' if (
-        (omsagent_installed | default(false)) and
-        (omsagent_running | default(false)) and
-        (update_mgmt_conf.stat.exists | default(false) if update_mgmt_conf is defined else false)
+        (native_updates_enabled | default(false)) or
+        (aum_installed | default(false))
       ) else 'unhealthy'
       }) }}"
 

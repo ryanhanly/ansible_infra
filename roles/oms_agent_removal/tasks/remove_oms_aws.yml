@@ -1,0 +1,136 @@
+---
+# Remove OMS Agent (Log Analytics Agent) from AWS Linux VMs
+
+- name: Ensure target is AWS Linux VM
+  ansible.builtin.assert:
+    that:
+      - is_linux | bool
+      - cloud_provider == 'aws'
+    fail_msg: "This task is intended for AWS Linux VMs only"
+
+- name: Check if OMS agent is installed
+  ansible.builtin.stat:
+    path: /opt/microsoft/omsagent/bin/omsadmin.sh
+  register: omsagent_installed
+
+- name: Skip removal if OMS agent is not installed
+  ansible.builtin.debug:
+    msg: "OMS Agent not found on this system. No removal needed."
+  when: not omsagent_installed.stat.exists
+
+# Determine the OMS agent service name before stopping it
+- name: Determine OMS agent service name
+  ansible.builtin.shell: |
+    set -e
+    if [ -d /etc/opt/microsoft/omsagent ]; then
+      workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$' | head -n 1 | xargs -n 1 basename 2>/dev/null || echo "")
+      if [ -n "$workspace_id" ]; then
+        echo "omsagent-$workspace_id"
+      else
+        echo "omsagent"
+      fi
+    else
+      echo "omsagent"
+    fi
+  register: omsagent_service_name
+  changed_when: false
+  when: omsagent_installed.stat.exists
+
+- name: Set service name fact
+  ansible.builtin.set_fact:
+    omsagent_service: "{{ omsagent_service_name.stdout }}"
+  when:
+    - omsagent_installed.stat.exists
+    - omsagent_service_name.stdout is defined
+
+# Stop OMS agent service before removal
+- name: Stop OMS agent service
+  ansible.builtin.systemd:
+    name: "{{ omsagent_service }}"
+    state: stopped
+    enabled: no
+  when:
+    - omsagent_installed.stat.exists
+    - omsagent_service is defined
+  ignore_errors: true
+
+# Check if we have Arc agent installed as well
+- name: Check if Azure Arc agent is installed
+  ansible.builtin.stat:
+    path: /opt/azcmagent/bin/azcmagent
+  register: arc_agent_installed
+
+# If Arc is installed, check OMS extensions
+- name: Check for OMS extension in Arc
+  ansible.builtin.command: /opt/azcmagent/bin/azcmagent extension list
+  register: arc_extensions
+  changed_when: false
+  when: arc_agent_installed.stat.exists
+
+# Try to remove OMS extension from Arc if present
+- name: Remove OMS extension from Arc
+  ansible.builtin.command: /opt/azcmagent/bin/azcmagent extension remove -n Microsoft.OmsAgentForLinux
+  when:
+    - arc_agent_installed.stat.exists
+    - arc_extensions.stdout is defined
+    - arc_extensions.stdout is search('OmsAgentForLinux')
+  ignore_errors: true
+
+# Uninstall OMS agent
+- name: Uninstall OMS agent
+  ansible.builtin.command: /opt/microsoft/omsagent/bin/omsadmin.sh -X
+  when: omsagent_installed.stat.exists
+  ignore_errors: true
+
+# For Debian-based systems (Ubuntu, Debian)
+- name: Remove OMS agent packages (apt)
+  ansible.builtin.apt:
+    name:
+      - omsagent
+      - microsoft-oms-agent
+    state: absent
+    purge: yes
+  when:
+    - omsagent_installed.stat.exists
+    - is_debian_based | default(false)
+  ignore_errors: true
+
+# For RedHat-based systems (RHEL, CentOS)
+- name: Remove OMS agent packages (yum/dnf)
+  ansible.builtin.package:
+    name:
+      - omsagent
+      - microsoft-oms-agent
+    state: absent
+  when:
+    - omsagent_installed.stat.exists
+    - is_redhat_based | default(false)
+  ignore_errors: true
+
+# Clean up OMS agent directories
+- name: Remove OMS agent directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /opt/microsoft/omsagent
+    - /etc/opt/microsoft/omsagent
+    - /var/opt/microsoft/omsagent
+  when: omsagent_installed.stat.exists
+
+# Clean up OMS agent log directories
+- name: Remove OMS agent log directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/log/microsoft/omsagent
+  when: omsagent_installed.stat.exists
+
+# Report removal status
+- name: Report removal status
+  ansible.builtin.debug:
+    msg:
+      - "OMS Agent removal complete for {{ inventory_hostname }}"
+      - "Status: {{ 'Successfully removed' if omsagent_installed.stat.exists else 'Not installed' }}"
+      - "Arc status: {{ 'Azure Arc installed with OMS extension removed' if arc_agent_installed.stat.exists and arc_extensions.stdout is defined and arc_extensions.stdout is search('OmsAgentForLinux') else 'Azure Arc installed without OMS extension' if arc_agent_installed.stat.exists else 'Azure Arc not installed' }}"

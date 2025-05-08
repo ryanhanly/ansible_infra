@@ -1,10 +1,9 @@
 ---
-# Main playbook: ansible-azure-update-management.yml
+# Main playbook: aum-main.yml
 #
 # Purpose: Orchestrate Azure Update Management setup for target servers
-# This playbook detects target server type and delegates to the appropriate playbook
 #
-# Usage: ansible-playbook ansible-azure-update-management.yml -e "target_server=servername"
+# Usage: ansible-playbook aum-main.yml -e "target_server=servername"
 
 - name: Gather facts and information about "{{ target_server }}"
   hosts: "{{ target_server}}"
@@ -28,8 +27,7 @@
         tasks_from: linux_os_info.yml
       when: is_linux | bool
 
-
-    - name: Configure Azure Linux VM for Azure Update Management
+    - name: Configure Azure Linux VM for Update Management
       ansible.builtin.include_role:
         name: aum_install
         tasks_from: install_az_lnx.yml
@@ -37,3 +35,28 @@
         - is_linux | bool
         - cloud_provider is defined
         - cloud_provider == 'azure'
+
+    - name: Configure AWS Linux VM for Update Management
+      ansible.builtin.include_role:
+        name: aum_install
+        tasks_from: install_aws_lnx.yml
+      when:
+        - is_linux | bool
+        - cloud_provider is defined
+        - cloud_provider == 'aws'
+
+    - name: Check Update Management Status
+      ansible.builtin.include_role:
+        name: aum_status
+      when: is_linux | bool
+
+    - name: Display Summary
+      ansible.builtin.debug:
+        msg:
+          - "Update Management configured for {{ inventory_hostname }}."
+          - "-------------------------------------------"
+          - "Status: {{ aum_status.status | default('unknown') }}"
+          - "Provider: {{ cloud_provider | default('unknown') }}"
+          - "OS Type: {{ 'Linux' if is_linux | bool else 'Windows' if is_windows | bool else 'Unknown' }}"
+          - "Distribution: {{ vm_os_detail | default('Unknown') }}"
+      when: aum_status is defined

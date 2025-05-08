@@ -1,0 +1,31 @@
+---
+# Playbook: oms-agent.yml
+#
+# Purpose: Remove OMS Agent (Log Analytics Agent) which is deprecated since August 2024
+# Usage: ansible-playbook oms-agent.yml -e "target_server=servername"
+- name: Remove OMS Agent (Log Analytics Agent)
+  hosts: "{{ target_server | default('all') }}"
+  gather_facts: true
+
+  tasks:
+    - name: Set OS facts
+      ansible.builtin.set_fact:
+        is_linux: "{{ ansible_system == 'Linux' }}"
+        is_windows: "{{ ansible_system == 'Win32NT' }}"
+
+    - name: Get Linux Hosting Information
+      ansible.builtin.include_role:
+        name: common
+        tasks_from: cloud_info_linux.yml
+      when: is_linux | bool
+
+    - name: Get Linux OS Detailed Information
+      ansible.builtin.include_role:
+        name: common
+        tasks_from: linux_os_info.yml
+      when: is_linux | bool
+
+    - name: Remove OMS Agent
+      ansible.builtin.include_role:
+        name: oms_agent_removal
+      when: is_linux | bool

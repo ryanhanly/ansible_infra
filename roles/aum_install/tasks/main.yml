@@ -1,2 +1,22 @@
 ---
-# tasks file for aum_install
+# Main task file for aum_install role
+# This will route to the installation tasks based on the hosting platform.
+
+- name: Set OS facts
+  ansible.builtin.set_fact:
+    is_linux: "{{ ansible_system == 'Linux' }}"
+    is_windows: "{{ ansible_system == 'Win32NT' }}"
+
+- name: Include Azure Linux-specific tasks
+  ansible.builtin.include_tasks: install_az_lnx.yml
+  when:
+    - is_linux | bool
+    - cloud_provider is defined
+    - cloud_provider == 'azure'
+
+- name: Include AWS Linux-specific tasks
+  ansible.builtin.include_tasks: install_aws_lnx.yml
+  when:
+    - is_linux | bool
+    - cloud_provider is defined
+    - cloud_provider == 'aws'

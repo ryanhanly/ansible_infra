@@ -1,0 +1,13 @@
+---
+# Main tasks file for oms_agent_removal role
+# This role handles removal of OMS Agent (Log Analytics Agent) which is deprecated
+
+- name: Include appropriate tasks based on cloud provider
+  ansible.builtin.include_tasks: "{{ task_file }}"
+  vars:
+    task_file: >-
+      {{
+        'remove_oms_azure.yml' if (is_linux | bool) and (cloud_provider == 'azure') else
+        'remove_oms_aws.yml' if (is_linux | bool) and (cloud_provider == 'aws') else
+        'unsupported.yml'
+      }}
