@@ -49,15 +49,63 @@
     path: /opt/microsoft/omsagent/bin/omsadmin.sh
   register: omsagent_installed
 
-- ansible.builtin.debug:
-   var=omsagent_installed
+- name: Check OMS agent onboarding status
+  ansible.builtin.command: /opt/microsoft/omsagent/bin/omsadmin.sh -l
+  register: omsagent_status
+  changed_when: false
+  failed_when: false
+
+- name: Remove old onboard agent script
+  ansible.builtin.file:
+    path: /tmp/onboard_agent.sh
+    state: absent
+  when: omsagent_installed.stat.exists
+
+
+
+
+
+- name: Download OMS agent installer for re-onboarding
+  ansible.builtin.get_url:
+    url: https://raw.githubusercontent.com/Microsoft/OMS-Agent-for-Linux/master/installer/scripts/onboard_agent.sh
+    dest: /tmp/onboard_agent.sh
+    mode: 0755
+  when:
+    - omsagent_installed.stat.exists
+    - "'No Workspace' in omsagent_status.stdout"
+
+- name: Re-onboard OMS agent if not configured
+  ansible.builtin.command: >
+    /tmp/onboard_agent.sh -w {{ log_analytics_workspace_id }} -s {{ log_analytics_workspace_key }}
+  when:
+    - omsagent_installed.stat.exists
+    - "'No Workspace' in omsagent_status.stdout"
+  register: omsagent_reonboard
+  failed_when: omsagent_reonboard.rc != 0
+  environment:
+    LOG_ANALYTICS_DEBUG: "true"
+  changed_when: omsagent_reonboard.rc == 0
+
+- name: Debug re-onboarding output
+  ansible.builtin.debug:
+    var: omsagent_reonboard
+  when: omsagent_reonboard is defined
+
+
+# this is temp for testing
+- name: Debug OMS agent variables
+  ansible.builtin.debug:
+    msg:
+      - "Workspace ID: {{ log_analytics_workspace_id }}"
+      - "Workspace Key: {{ log_analytics_workspace_key }}"
+  when: omsagent_installed.stat.exists
 
 # Determine the correct OMS service name before trying to restart it
 - name: Determine OMS agent service name (if already installed)
   ansible.builtin.shell: |
-    set -e
+    set -x  # Enable debugging
     if [ -d /etc/opt/microsoft/omsagent ]; then
-      workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$' | head -n 1 | xargs -n 1 basename 2>/dev/null)
+      workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$' | grep -E '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -n 1 | xargs -n 1 basename 2>/dev/null || true)
       if [ -n "$workspace_id" ]; then
         echo "omsagent-$workspace_id"
       else
@@ -68,6 +116,7 @@
     fi
   register: omsagent_service_name
   changed_when: false
+  failed_when: false  # Prevent task failure
   when: omsagent_installed.stat.exists
 
 - ansible.builtin.debug:
@@ -106,9 +155,9 @@
 # Re-detect the service name after installation
 - name: Re-determine OMS agent service name after installation
   ansible.builtin.shell: |
-    set -e
+    set -x
     if [ -d /etc/opt/microsoft/omsagent ]; then
-      workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$' | head -n 1 | xargs -n 1 basename 2>/dev/null)
+      workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$' | grep -E '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -n 1 | xargs -n 1 basename 2>/dev/null || true)
       if [ -n "$workspace_id" ]; then
         echo "omsagent-$workspace_id"
       else
@@ -118,9 +167,9 @@
       echo "omsagent"
     fi
   register: omsagent_service_name_new
-  when:
-    - not omsagent_installed.stat.exists
-    - omsagent_installed.stat.exists
+  changed_when: false
+  failed_when: false
+  when: omsagent_install.changed | default(false)
 
 - name: Update service name fact after installation
   ansible.builtin.set_fact:
@@ -129,13 +178,20 @@
     - omsagent_install.changed | default(false)
     - omsagent_service_name_new.stdout is defined
 
+- name: Check if OMS agent service exists
+  ansible.builtin.command: systemctl list-units --type=service | grep {{ omsagent_service }}
+  register: service_check
+  changed_when: false
+  failed_when: false
+
 - name: Restart OMS agent with correct service name
-  ansible.builtin.service:
+  ansible.builtin.systemd:
     name: "{{ omsagent_service }}"
     state: restarted
   when:
-    - omsagent_service is defined
-    - omsagent_install.changed | default(false) or omsagent_installed.stat.exists
+    - service_check.rc == 0
+    - service_check.stdout | length > 0
+
 
 - name: Enable and configure UpdateManagement solution
   block:

@@ -105,9 +105,19 @@
 - name: Determine OMS agent service name (if already installed)
   ansible.builtin.shell: |
     set -e
-    # Look for workspace ID directories
     if [ -d /etc/opt/microsoft/omsagent ]; then
-      workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$')
+      workspace_id=$(find /etc/opt/microsoft/omsagent -maxdepth 1 -type d | grep -v '^/etc/opt/microsoft/omsagent$' | grep -E '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -n 1 | xargs -n 1 basename 2>/dev/null)
+      if [ -n "$workspace_id" ]; then
+        echo "omsagent-$workspace_id"
+      else
+        echo "omsagent"
+      fi
+    else
+      echo "omsagent"
+    fi
+  register: omsagent_service_name
+  changed_when: false
+  when: omsagent_installed.stat.exists
 
 - name: Set service name fact
   ansible.builtin.set_fact:

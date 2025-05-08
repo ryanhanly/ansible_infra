@@ -1,5 +1,5 @@
 ---
 # vars file for aum_install
 automation_account_id: "/subscriptions/810ef0ef-448f-48b1-88b9-1f3f0f26a320/resourceGroups/rg-update-management/providers/Microsoft.Automation/automationAccounts/aa-update-management"
-log_analytics_workspace_id: "/subscriptions/810ef0ef-448f-48b1-88b9-1f3f0f26a320/resourceGroups/rg-update-management/providers/Microsoft.OperationalInsights/workspaces/law-update-management"
-log_analytics_workspace_key: "oQAxpbPrANs6NW2ves92HDFwzb/rsy9mJu9BYGZ43AyVjw4dZ/Fwp2fFHH9VVOvGof6s8EshhTXysm9nbTNGLA=="
+log_analytics_workspace_id: "3dae7499-7d68-427f-9e26-8719fcab0545"
+log_analytics_workspace_key: "zU+8R2VflwvkXAcRFBs5FCurM8uzpSpNUdIpvAbrVZRPMyluqq23vYHH3BjsCYIj/mp7ur8IDIn/cezMyfN5Ww=="
