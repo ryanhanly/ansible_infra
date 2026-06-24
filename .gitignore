@@ -1,3 +1,4 @@
 ansible/
 .vscode/
 *.log
+.vault_pass
