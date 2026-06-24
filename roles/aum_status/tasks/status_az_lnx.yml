@@ -33,6 +33,9 @@
   ansible.builtin.set_fact:
     aum_installed: "{{ aum_binary.stat.exists | default(false) }}"
 
+- ansible.builtin.debug:
+   var=aum_binary
+  when: aum_binary is defined
 # Check AUM configuration if installed
 - name: Check Azure Update Manager configuration
   ansible.builtin.command: aum config get
@@ -40,6 +43,10 @@
   changed_when: false
   when: aum_installed
   ignore_errors: true
+
+- ansible.builtin.debug:
+   var=aum_config
+  when: aum_config is defined
 
 # Check for native update management (Debian-based)
 - name: Check for unattended-upgrades configuration
